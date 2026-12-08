@@ -8,8 +8,10 @@ const LEGACY_FP8_FEATURE: &str = "CARGO_FEATURE_CUDA_LEGACY_FP8";
 const LEGACY_FP4_FEATURE: &str = "CARGO_FEATURE_CUDA_LEGACY_FP4";
 const CATALOG_FEATURE: &str = "CARGO_FEATURE_CUDA_DKR_CATALOG";
 
-fn builtin_ptx_enabled(catalog: bool, legacy_bf16: bool, legacy_fp8: bool, legacy_fp4: bool) -> bool {
-    !catalog || legacy_bf16 || legacy_fp8 || legacy_fp4
+const HYBRID_STATIC_FEATURE: &str = "CARGO_FEATURE_CUDA_DKR_HYBRID_STATIC";
+
+fn builtin_ptx_enabled(catalog: bool, hybrid_static: bool) -> bool {
+    !catalog || hybrid_static
 }
 
 fn main() -> Result<()> {
@@ -23,19 +25,25 @@ fn main() -> Result<()> {
     println!("cargo::rerun-if-env-changed={LEGACY_FP8_FEATURE}");
     println!("cargo::rerun-if-env-changed={LEGACY_FP4_FEATURE}");
     println!("cargo::rerun-if-env-changed={CATALOG_FEATURE}");
+    println!("cargo::rerun-if-env-changed={HYBRID_STATIC_FEATURE}");
     println!("cargo::rustc-check-cfg=cfg(candle_builtin_ptx)");
     let compile_ptx = builtin_ptx_enabled(
         env::var_os(CATALOG_FEATURE).is_some(),
-        env::var_os(LEGACY_BF16_FEATURE).is_some(),
-        env::var_os(LEGACY_FP8_FEATURE).is_some(),
-        env::var_os(LEGACY_FP4_FEATURE).is_some(),
+        env::var_os(HYBRID_STATIC_FEATURE).is_some(),
     );
 
+    const SEALED_INPUTS: [&str; 2] =
+        ["DKR_EMBED_CUBIN_DIR", "DKR_EMBED_S55C_CUDAFORGE_DIR"];
+    for name in SEALED_INPUTS {
+        println!("cargo::rerun-if-env-changed={name}");
+    }
     println!("cargo::rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_EMBEDDED");
-    if env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some()
-        && (compile_ptx || env::var_os(CUTILE_FEATURE).is_some())
+    let sealed = env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some()
+        || (env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some()
+            && SEALED_INPUTS.into_iter().any(|name| env::var_os(name).is_some()));
+    if sealed && (compile_ptx || env::var_os(CUTILE_FEATURE).is_some())
     {
-        panic!("cuda-dkr-embedded forbids static CUDA producer features and cuTile FFI");
+        panic!("sealed CUDA catalogue forbids static CUDA producer features and cuTile FFI");
     }
     println!("cargo:rustc-check-cfg=cfg(candle_static_ffi)");
     println!("cargo:rustc-check-cfg=cfg(candle_moe_wmma)");
@@ -78,7 +86,7 @@ fn main() -> Result<()> {
         ptx_builder = ptx_builder.arg("-DCANDLE_CUDA_LEGACY_FP8=1");
     }
     // Software NVFP4 is opt-in. MXFP4 remains on the standard GGUF path.
-    if env::var_os("CARGO_FEATURE_CUDA_LEGACY_FP4").is_some() {
+    if env::var_os(LEGACY_FP4_FEATURE).is_some() {
         ptx_builder = ptx_builder.arg("-DCANDLE_CUDA_LEGACY_FP4=1");
     }
 

@@ -57,6 +57,9 @@ dkr-kernel-registry = { path = "../dkr-kernel-registry", version = "0.1.0" }
 default = []
 cuda = ["cudarc", "dep:candle-kernels"]
 # Native catalogue consumer. This does not enable any legacy CUDA producer flags.
+# Preferred entry point; the historical name remains the internal compatibility
+# switch until the old downstream integrations move to the new feature.
+cuda-kernel-catalog = ["cuda-dkr-catalog", "candle-kernels/cuda-kernel-catalog"]
 cuda-dkr-catalog = ["cuda", "candle-kernels/cuda-dkr-catalog", "dep:sha2", "dep:serde_json", "dep:dkr-kernel-registry"]
 # External typed DKR kernels use Candle's context-bound PTX/CUBIN transport and policy.
 # Independent of the native sealed catalogue: standard Candle tensor operations

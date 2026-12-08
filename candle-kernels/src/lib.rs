@@ -105,8 +105,7 @@ mod tests {
             assert_eq!(module.static_ptx().is_some(), BUILTIN_PTX_ENABLED);
             if let Some(ptx) = module.static_ptx() { assert!(!ptx.is_empty()); }
         }
-        let expected = !cfg!(feature = "cuda-dkr-catalog") || cfg!(any(
-            feature = "cuda-legacy-bf16", feature = "cuda-legacy-fp8", feature = "cuda-legacy-fp4"));
+        let expected = !cfg!(feature = "cuda-dkr-catalog") || cfg!(feature = "cuda-dkr-hybrid-static");
         assert_eq!(BUILTIN_PTX_ENABLED, expected);
         assert_eq!(STATIC_FFI_ENABLED, expected);
     }

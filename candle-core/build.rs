@@ -22,6 +22,10 @@ mod bf16_recipe;
 mod routed_recipe;
 #[path = "src/cuda_backend/dkr_s55b_build.rs"]
 mod neutral_recipe_build;
+#[path = "src/cuda_backend/dkr_cubin_inventory.rs"]
+mod cubin_inventory;
+#[path = "src/cuda_backend/dkr_catalog_build_policy.rs"]
+mod catalog_build_policy;
 
 const EMBED_ENV: &str = "DKR_EMBED_NATIVE_DIR";
 const CUBIN_ENV: &str = "DKR_EMBED_CUBIN_DIR";
@@ -30,17 +34,38 @@ const RECIPES_ENV: &str = "DKR_EMBED_S55B_RECIPES_DIR";
 const CUDAFORGE_ENV: &str = "DKR_EMBED_S55C_CUDAFORGE_DIR";
 const CUDAFORGE_SCHEMA: &str = "CANDLE-DKR-R124-S55C-CUDAFORGE-CATALOG-V1";
 const MMQ_SCHEMA: &str = "CANDLE-DKR-R124-S55A-MMQ-LAUNCH-V1";
-const CUBIN_SCHEMA: &str = "CANDLE-DKR-R124-S54B-CUBIN-V1";
 const MAX_CUBIN_BYTES: usize = 32 * 1024 * 1024;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed={EMBED_ENV}");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_EMBEDDED");
-    let strict = env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some();
-    let cubin_enabled = env::var_os("CARGO_FEATURE_CUDA_DKR_CUBIN_EMBEDDED").is_some();
-    let neutral_mmq = env::var_os("CARGO_FEATURE_CUDA_DKR_NEUTRAL_MMQ").is_some();
-    let neutral_recipes = env::var_os("CARGO_FEATURE_CUDA_DKR_NEUTRAL_RECIPES").is_some();
-    let cudaforge_catalogue = env::var_os("CARGO_FEATURE_CUDA_DKR_CUDAFORGE_CATALOG").is_some();
+    use catalog_build_policy::{Deployment, Inputs};
+    let catalog_enabled = env::var_os("CARGO_FEATURE_CUDA_DKR_CATALOG").is_some();
+    let Deployment { sealed: strict, cubin: cubin_enabled, attested: cudaforge_catalogue,
+        qualified_default } = Deployment::select(Inputs {
+        unified: env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some(),
+        legacy_sealed: env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some(),
+        legacy_cubin: env::var_os("CARGO_FEATURE_CUDA_DKR_CUBIN_EMBEDDED").is_some(),
+        legacy_attested: env::var_os("CARGO_FEATURE_CUDA_DKR_CUDAFORGE_CATALOG").is_some(),
+        legacy_qualified_default: env::var_os("CARGO_FEATURE_CUDA_DKR_QUALIFIED_DEFAULT").is_some(),
+        cubin_input: env::var_os(CUBIN_ENV).is_some(),
+        attestation_input: env::var_os(CUDAFORGE_ENV).is_some(),
+    });
+    let neutral_mmq = env::var_os("CARGO_FEATURE_CUDA_DKR_NEUTRAL_MMQ").is_some()
+        || (catalog_enabled && env::var_os(MMQ_ENV).is_some());
+    let neutral_recipes = env::var_os("CARGO_FEATURE_CUDA_DKR_NEUTRAL_RECIPES").is_some()
+        || (catalog_enabled && env::var_os(RECIPES_ENV).is_some());
+    for (name, enabled) in [
+        ("candle_dkr_sealed", strict),
+        ("candle_dkr_cubin", cubin_enabled),
+        ("candle_dkr_attested", cudaforge_catalogue),
+        ("candle_dkr_qualified_default", qualified_default),
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({name})");
+        if enabled {
+            println!("cargo:rustc-cfg={name}");
+        }
+    }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_CUDAFORGE_CATALOG");
     println!("cargo:rerun-if-env-changed={CUDAFORGE_ENV}");
     if cudaforge_catalogue && (!neutral_recipes || !cubin_enabled) {
@@ -49,22 +74,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_NEUTRAL_RECIPES");
     println!("cargo:rerun-if-env-changed={RECIPES_ENV}");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_s55b_build.rs");
+    println!("cargo:rerun-if-changed=src/cuda_backend/dkr_cubin_inventory.rs");
+    println!("cargo:rerun-if-changed=src/cuda_backend/dkr_catalog_build_policy.rs");
     if neutral_recipes && !neutral_mmq {
-        return Err("cuda-dkr-neutral-recipes requires cuda-dkr-neutral-mmq".into());
+        return Err("derived kernel recipes require DKR_EMBED_S55_MMQ_DIR".into());
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_NEUTRAL_MMQ");
     println!("cargo:rerun-if-env-changed={MMQ_ENV}");
-    if neutral_mmq && !strict {
-        return Err("cuda-dkr-neutral-mmq requires cuda-dkr-embedded".into());
-    }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_CUBIN_EMBEDDED");
     println!("cargo:rerun-if-env-changed={CUBIN_ENV}");
-    if cubin_enabled && !strict {
-        return Err("cuda-dkr-cubin-embedded requires cuda-dkr-embedded".into());
-    }
     if strict {
         if env::var_os(EMBED_ENV).is_none() {
-            return Err("cuda-dkr-embedded requires DKR_EMBED_NATIVE_DIR at build time".into());
+            return Err("sealed CUDA catalogue requires DKR_EMBED_NATIVE_DIR at build time".into());
         }
         for feature in ["CUDA_DKR_S31", "CUDA_LEGACY_BF16", "CUDA_LEGACY_FP8", "CUDA_LEGACY_FP4", "CUTILE"] {
             if env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {
@@ -89,15 +110,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = fs::read(&mf)?;
         if bytes.len() > 256 * 1024 { return Err("CUBIN manifest too large".into()); }
         let v: serde_json::Value = serde_json::from_slice(&bytes)?;
-        if v["schema"].as_str() != Some(CUBIN_SCHEMA)
-            || v["target_cc"].as_u64() != Some(u64::from(contract::CC))
-            || v["families"].as_object().map(|x| x.len()) != Some(contract::FAMILIES.len())
-            || v["ptxas_version"].as_str().is_none_or(|s| !s.contains("release 12."))
-        {
-            return Err("CUBIN manifest schema, SM61 target, family count, or CUDA 12 toolchain invalid".into());
-        }
         Some((dir, v))
     } else { None };
+    let mut catalog_target = None;
     let mut root_literal = "None".to_owned();
     let mut recipe_literal = "None".to_owned();
     let mut fp8_literal = "None".to_owned();
@@ -122,6 +137,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Watch the directory as well, so adding an index invalidates a legacy build.
         println!("cargo:rerun-if-changed={}", root.display());
         let catalog = native_catalog::NativeCatalog::load(&root)?;
+        catalog_target = Some(catalog.target_cc);
+        if let Some((_, manifest)) = &cubin_input {
+            cubin_inventory::validate_inventory(manifest, catalog.target_cc, &catalog.families)?;
+        }
         recipe_literal = format!("Some({:?})", catalog.recipe.id());
         fp8_literal = format!("Some({:?})", catalog.recipe.fp8());
         fp4_literal = format!("Some({:?})", catalog.recipe.fp4());
@@ -159,10 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ));
             if let Some((cubin_root, cubin_index)) = &cubin_input {
                 let rec = &cubin_index["families"][name.as_str()];
-                if rec["target_cc"].as_u64() != Some(u64::from(verified.key().target_cc()))
-                    || rec["ptx_sha256"].as_str() != Some(verified.key().sha256())
-                    || rec["ptxas_version"].as_str() != cubin_index["ptxas_version"].as_str()
-                {
+                if rec["ptx_sha256"].as_str() != Some(verified.key().sha256()) {
                     return Err(format!("CUBIN {name} target/PTX provenance mismatch").into());
                 }
                 let image_path = cubin_root.join("cubins").join(format!("{name}.cubin"));
@@ -190,8 +206,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    // S5.5a: table-only producer contract. The runtime contains no SM61
-    // shared-memory equation or tile candidate list under this feature.
+    // S5.5a: the verified embedded manifest determines whether the
+    // runtime uses an MMQ table or the historical compatibility recipe.
     if neutral_mmq {
         let original = PathBuf::from(env::var_os(EMBED_ENV)
             .ok_or("missing embedded native catalogue")?).canonicalize()?;
@@ -226,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if v["schema"].as_str() != Some(MMQ_SCHEMA)
             || !index_matches
             || v["source_index_mode"].as_str() != Some(index_mode)
-            || v["target_cc"].as_u64() != Some(u64::from(contract::CC))
+            || v["target_cc"].as_u64() != catalog_target.map(u64::from)
         {
             return Err("S5.5a schema/source-index-state/target mismatch".into());
         }
@@ -255,8 +271,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(u32::try_from(arr[i].as_u64().ok_or("invalid MMQ block entry")?)?)
             };
             let block = (get(0)?,get(1)?,get(2)?);
-            let product = u64::from(block.0)*u64::from(block.1)*u64::from(block.2);
-            if product == 0 || product > 1024 {
+            let product = [block.0, block.1, block.2].into_iter()
+                .try_fold(1u32, u32::checked_mul);
+            if !matches!(product, Some(1..=1024)) {
                 return Err("MMQ block has illegal CUDA thread count".into());
             }
             Ok(block)
@@ -312,17 +329,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 generated_tiles.join(",")
             ));
         }
+        let codec_count = generated.len();
         let generated = format!(
-            "pub(super) const RECIPE: dkr_kernel_registry::mmq_recipe::MmqRecipe = \
-             dkr_kernel_registry::mmq_recipe::MmqRecipe {{ \
+            "pub(super) const RECIPE: Option<dkr_kernel_registry::mmq_recipe::MmqRecipe> = \
+             Some(dkr_kernel_registry::mmq_recipe::MmqRecipe {{ \
              row_tile:{row_tile}, quant_padding:{padding}, warp:{warp}, \
              max_shared_bytes:{max_shared}, \
              quant_block:({},{},{}), matrix_block:({},{},{}), \
-             codecs:&[{}] }};\n",
+             codecs:&[{}] }});\n",
             qb.0,qb.1,qb.2,mb.0,mb.1,mb.2,generated.join(",")
         );
         fs::write(out.join("dkr_neutral_mmq.rs"),generated)?;
-        println!("cargo:warning=DKR_R124_S55A_EMBEDDED_MMQ=10");
+        println!("cargo:warning=DKR_R124_S55A_EMBEDDED_MMQ={codec_count}");
+    }
+    if !neutral_mmq {
+        fs::write(
+            out.join("dkr_neutral_mmq.rs"),
+            "pub(super) const RECIPE: Option<dkr_kernel_registry::mmq_recipe::MmqRecipe> = None;\n",
+        )?;
     }
     if neutral_recipes {
         let root = PathBuf::from(env::var_os(EMBED_ENV)
@@ -331,7 +355,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("S5.5b requires DKR_EMBED_S55B_RECIPES_DIR")?);
         let mmq_dir = PathBuf::from(env::var_os(MMQ_ENV)
             .ok_or("S5.5b requires DKR_EMBED_S55_MMQ_DIR")?);
-        neutral_recipe_build::generate(&out,&root,&descriptor,&mmq_dir,contract::CC)?;
+        neutral_recipe_build::generate(&out,&root,&descriptor,&mmq_dir, catalog_target.ok_or("missing validated catalogue target")?)?;
+    }
+    if !neutral_recipes {
+        fs::write(
+            out.join("dkr_neutral_recipes.rs"),
+            "pub(super) const RECIPES: Option<(Fp8Recipe, Fp4Recipe, Bf16Recipe, RoutedRecipe)> = None;\n",
+        )?;
     }
     if cudaforge_catalogue {
         // Strict, cross-attested derived manifests: no runtime producer paths,
@@ -347,23 +377,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = fs::read(&bundle_path)?;
         if bytes.len()>256*1024 {return Err("S5.5c bundle manifest too large".into());}
         let bundle:serde_json::Value=serde_json::from_slice(&bytes)?;
-        let cc=contract::CC;
+        let cc = catalog_target.ok_or("missing validated catalogue target")?;
         if bundle["schema"].as_str()!=Some(CUDAFORGE_SCHEMA)
             || bundle["producer"].as_str()!=Some("cudaforge")
             || bundle["producer_command"].as_str()!=Some("dkr-cudaforge-catalog")
             || bundle["target_cc"].as_u64()!=Some(u64::from(cc))
-            || bundle["family_count"].as_u64()!=Some(25)
-            || bundle["recipe_count"].as_u64()!=Some(4)
-            || bundle["mmq_codec_count"].as_u64()!=Some(10)
         {
             return Err("S5.5c catalogue schema/producer/target cardinality mismatch".into());
         }
-        let source_recipe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../tools/dkr-s31-builder/recipes/sm61.json");
-        println!("cargo:rerun-if-changed={}",source_recipe.display());
-        let spec_sha=format!("{:x}",Sha256::digest(fs::read(&source_recipe)?));
-        if bundle["recipe_spec_sha256"].as_str()!=Some(spec_sha.as_str()) {
-            return Err("S5.5c source recipe spec digest does not match producer".into());
+        // A V1 bundle uses the historically qualified S5.5c recipe.
+        // Pin the recipe in this compatibility adapter rather than depending
+        // on the standalone producer's source tree at Candle build time.
+        if bundle["recipe_spec_sha256"].as_str() != Some(neutral_recipe_build::V1_SPEC_SHA256) {
+            return Err("S5.5c unrecognized qualified V1 recipe spec digest".into());
         }
         let mmq = dir.join("mmq").canonicalize()?;
         let recipes = dir.join("recipes").canonicalize()?;
@@ -389,6 +415,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mmq_v:serde_json::Value=serde_json::from_slice(&mmq_bytes)?;
         let recipes_v:serde_json::Value=serde_json::from_slice(&recipes_bytes)?;
+        let recipe_count = recipes_v["recipes"].as_object().ok_or("missing recipes")?.len();
+        let codec_count = mmq_v["codecs"].as_object().ok_or("missing MMQ codecs")?.len();
+        let family_count = rows.len();
+        if bundle["family_count"].as_u64() != Some(family_count as u64)
+            || bundle["recipe_count"].as_u64() != Some(recipe_count as u64)
+            || bundle["mmq_codec_count"].as_u64() != Some(codec_count as u64)
+        {
+            return Err("S5.5c bundle counts differ from the verified inventories".into());
+        }
         if bundle["source_seal_sha256"]!=mmq_v["source_seal_sha256"]
             || bundle["source_seal_sha256"]!=recipes_v["source_seal_sha256"]
             || bundle["source_index_sha256"]!=mmq_v["source_index_sha256"]
@@ -405,17 +440,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fs::write(out.join("dkr_cudaforge_catalogue.rs"), format!(
             "pub(super) const PRODUCER:&str=\"cudaforge\";\n\
              pub(super) const TARGET_CC:u32={cc};\n\
+             pub(super) const FAMILY_COUNT:usize={family_count};\n\
+             pub(super) const RECIPE_COUNT:usize={recipe_count};\n\
              pub(super) const ATTESTATION_SHA256:&str={:?};\n",
             format!("{:x}",Sha256::digest(&bytes))
         ))?;
-        println!("cargo:warning=DKR_R124_S55C_CUDAFORGE_ADMITTED=1 families=25 recipes=4");
+        println!("cargo:warning=DKR_R124_S55C_CUDAFORGE_ADMITTED=1 families={family_count} recipes={recipe_count}");
     }
     if cubin_enabled {
         assert_eq!(cubin_rows.len(), rows.len(), "incomplete CUBIN inventory");
         println!("cargo:warning=CANDLE_DKR_CUBIN_EMBEDDED=1 packages={}", cubin_rows.len());
     }
     if strict {
-        assert_eq!(rows.len(), contract::FAMILIES.len(), "incomplete embedded catalogue");
+        if rows.is_empty() {
+            return Err("empty embedded catalogue".into());
+        }
         println!("cargo:warning=CANDLE_DKR_EMBEDDED_REQUIRED=1 packages={}", rows.len());
     }
     fs::write(

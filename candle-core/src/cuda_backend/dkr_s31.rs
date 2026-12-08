@@ -16,7 +16,7 @@ mod validation;
 #[path = "dkr_native_catalog.rs"]
 mod native_catalog;
 use native_catalog::NativeRecipe;
-#[cfg(not(feature = "cuda-dkr-embedded"))]
+#[cfg(not(candle_dkr_sealed))]
 use native_catalog::NativeCatalog;
 use crate::quantized::fp8_recipe::{self, Fp8Recipe};
 use crate::quantized::fp4_recipe::{self, Fp4Recipe};
@@ -29,16 +29,16 @@ mod embedded {
     include!(concat!(env!("OUT_DIR"), "/dkr_native_embedded.rs"));
 }
 
-#[cfg(feature = "cuda-dkr-neutral-mmq")]
 mod neutral_mmq {
     include!(concat!(env!("OUT_DIR"), "/dkr_neutral_mmq.rs"));
 }
-#[cfg(feature = "cuda-dkr-neutral-recipes")]
 mod neutral_recipes {
-    use super::{Fp8Recipe,Fp4Recipe,Bf16Recipe,RoutedRecipe,bf16_recipe};
+    use super::{Fp8Recipe,Fp4Recipe,Bf16Recipe,RoutedRecipe};
+    #[allow(unused_imports)] // Only generated when the embedded descriptor is provided.
+    use super::bf16_recipe;
     include!(concat!(env!("OUT_DIR"), "/dkr_neutral_recipes.rs"));
 }
-#[cfg(feature = "cuda-dkr-cudaforge-catalog")]
+#[cfg(candle_dkr_attested)]
 mod cudaforge_catalogue {
     include!(concat!(env!("OUT_DIR"), "/dkr_cudaforge_catalogue.rs"));
 }
@@ -55,13 +55,12 @@ pub(super) struct ExternalModules {
     bf16: Bf16Recipe,
     routed:RoutedRecipe,
     mmq_symbols: std::collections::HashMap<String, std::collections::BTreeMap<String, String>>,
-    #[cfg(feature = "cuda-dkr-neutral-mmq")]
-    neutral_mmq: dkr_kernel_registry::mmq_recipe::MmqRecipe,
-    #[cfg(feature = "cuda-dkr-cubin-embedded")]
+    neutral_mmq: Option<dkr_kernel_registry::mmq_recipe::MmqRecipe>,
+    #[cfg(candle_dkr_cubin)]
     cubin_images: std::collections::HashMap<dkr_kernel_registry::ArtifactKey, EmbeddedCubin>,
 }
 
-#[cfg(feature = "cuda-dkr-cubin-embedded")]
+#[cfg(candle_dkr_cubin)]
 pub(super) struct EmbeddedCubin {
     pub(super) family: &'static str,
     pub(super) image: &'static [u8],
@@ -87,7 +86,7 @@ pub(super) fn family(index: usize) -> Option<&'static str> {
 impl ExternalModules {
     pub(super) fn from_env(context: &CudaContext) -> Result<Option<Self>> {
         let started = std::time::Instant::now();
-        #[cfg(feature = "cuda-dkr-embedded")]
+        #[cfg(candle_dkr_sealed)]
         {
             // Do not inspect or canonicalize the original directory at runtime.
             // The deployment binary cannot be redirected to filesystem packages.
@@ -125,24 +124,22 @@ impl ExternalModules {
                 let rows = embedded::modules().into_iter()
                     .map(|(name, artifact, symbols)| (name.to_owned(), artifact, symbols))
                     .collect::<Vec<_>>();
-                #[cfg(feature = "cuda-dkr-neutral-recipes")]
-                let (fp8, fp4, bf16, routed) = {
+                let (fp8, fp4, bf16, routed) = if let Some(recipes) = neutral_recipes::RECIPES {
                     // These are build-verified, producer-owned descriptors.
                     // Do not require equality with the frozen S31 policy in
                     // the experimental catalogue-driven runtime.
                     if trace {
                         eprintln!("DKR_R124_S55B_RECIPES_CATALOG source=embedded families=fp8,fp4,bf16,routed target=sm{device_cc}");
-                        #[cfg(feature = "cuda-dkr-cudaforge-catalog")]
-                        eprintln!("DKR_R124_S55C_CATALOGUE_ADMITTED producer={} target=sm{} families=25 recipes=4 sha256={}",
+                        #[cfg(candle_dkr_attested)]
+                        eprintln!("DKR_R124_S55C_CATALOGUE_ADMITTED producer={} target=sm{} families={} recipes={} sha256={}",
                             cudaforge_catalogue::PRODUCER,
                             cudaforge_catalogue::TARGET_CC,
+                            cudaforge_catalogue::FAMILY_COUNT,
+                            cudaforge_catalogue::RECIPE_COUNT,
                             cudaforge_catalogue::ATTESTATION_SHA256);
                     }
-                    (neutral_recipes::FP8,neutral_recipes::FP4,
-                     neutral_recipes::BF16,neutral_recipes::ROUTED)
-                };
-                #[cfg(not(feature = "cuda-dkr-neutral-recipes"))]
-                let (fp8, fp4, bf16, routed) = {
+                    recipes
+                } else {
                     let fp8=embedded::FP8_RECIPE.ok_or_else(|| crate::Error::Msg("missing embedded FP8 recipe".into()))?;
                     if fp8!=recipe.fp8(){crate::bail!("embedded FP8 recipe differs from native ABI");}
                     let fp4=embedded::FP4_RECIPE.ok_or_else(||crate::Error::Msg("missing embedded FP4 recipe".into()))?;
@@ -155,7 +152,7 @@ impl ExternalModules {
                 };
                 (recipe, fp8, fp4, bf16,routed, rows)
             }
-            #[cfg(not(feature = "cuda-dkr-embedded"))]
+            #[cfg(not(candle_dkr_sealed))]
             "filesystem" => {
                 if !root.is_absolute() || !root.is_dir() {
                     crate::bail!("CANDLE_DKR_S31_DIR must be an existing absolute directory");
@@ -181,7 +178,7 @@ impl ExternalModules {
             native_keys.insert(name.clone(), key);
             if let Some(symbols) = symbols { mmq_symbols.insert(name, symbols); }
         }
-        #[cfg(feature = "cuda-dkr-cubin-embedded")]
+        #[cfg(candle_dkr_cubin)]
         let cubin_images = {
             if source != "embedded" {
                 crate::bail!("CUBIN feature requires a sealed embedded provider");
@@ -212,31 +209,25 @@ impl ExternalModules {
             }
             images
         };
-        #[cfg(feature = "cuda-dkr-neutral-mmq")]
-        let neutral_mmq = {
-            if source != "embedded" {
-                crate::bail!("neutral MMQ requires a verified embedded catalogue");
-            }
-            let table = neutral_mmq::RECIPE;
+        let neutral_mmq = if source == "embedded" { neutral_mmq::RECIPE } else { None };
+        if let Some(table) = &neutral_mmq {
             if trace {
                 eprintln!("DKR_R124_S55A_MMQ_CATALOG source=embedded codecs={} target=sm{}",
                     table.codecs.len(),device_cc);
             }
-            table
-        };
+        }
         if trace {
             eprintln!("CANDLE_DKR_NATIVE_CATALOG source={source} manifests={}", modules.len());
             eprintln!("CANDLE_DKR_CATALOG_ADMISSION source={source} elapsed_us={}", started.elapsed().as_micros());
         }
         Ok(Some(Self { modules, native_keys, mmq_symbols, trace, device_cc, recipe, fp8, fp4, bf16,routed,
-            #[cfg(feature = "cuda-dkr-neutral-mmq")]
             neutral_mmq,
-            #[cfg(feature = "cuda-dkr-cubin-embedded")]
+            #[cfg(candle_dkr_cubin)]
             cubin_images,
         }))
     }
 
-    #[cfg(feature = "cuda-dkr-cubin-embedded")]
+    #[cfg(candle_dkr_cubin)]
     pub(super) fn cubin_for(&self, artifact: &VerifiedArtifact) -> Option<&EmbeddedCubin> {
         self.cubin_images.get(artifact.key())
     }
@@ -254,17 +245,18 @@ impl ExternalModules {
         -> Result<(String, cudarc::driver::LaunchConfig, cudarc::driver::LaunchConfig)>
     {
         use cudarc::driver::LaunchConfig;
-        #[cfg(feature = "cuda-dkr-neutral-mmq")]
-        let geometry = self.neutral_mmq.select(codec,rows,batch,padded,warp,limit)
-            .map_err(|e|crate::Error::Msg(e.into()))?;
-        #[cfg(not(feature = "cuda-dkr-neutral-mmq"))]
-        let geometry = self.recipe.mmq_geometry(codec, rows, batch, padded, warp, limit)
-            .map_err(crate::Error::Msg)?;
-        #[cfg(feature = "cuda-dkr-neutral-mmq")]
-        if self.trace {
-            eprintln!("DKR_R124_S55A_MMQ_PLAN source=embedded codec={codec} tile={} shared_bytes={}",
-                geometry.matrix_key,geometry.matrix_shared);
-        }
+        let geometry = if let Some(table) = &self.neutral_mmq {
+            let plan = table.select(codec, rows, batch, padded, warp, limit)
+                .map_err(|e| crate::Error::Msg(e.into()))?;
+            if self.trace {
+                eprintln!("DKR_R124_S55A_MMQ_PLAN source=embedded codec={codec} tile={} shared_bytes={}",
+                    plan.matrix_key, plan.matrix_shared);
+            }
+            plan
+        } else {
+            self.recipe.mmq_geometry(codec, rows, batch, padded, warp, limit)
+                .map_err(crate::Error::Msg)?
+        };
         Ok((geometry.matrix_key,
             LaunchConfig { grid_dim: geometry.quant_grid, block_dim: geometry.quant_block, shared_mem_bytes: 0 },
             LaunchConfig { grid_dim: geometry.matrix_grid, block_dim: geometry.matrix_block,
@@ -312,7 +304,7 @@ impl ExternalModules {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "cuda-dkr-cudaforge-catalog")]
+    #[cfg(candle_dkr_attested)]
     #[test]
     fn dkr_s55c_cudaforge_catalogue_build_attestation() {
         assert_eq!(cudaforge_catalogue::PRODUCER, "cudaforge");
@@ -320,7 +312,7 @@ mod tests {
         assert_eq!(cudaforge_catalogue::ATTESTATION_SHA256.len(), 64);
         assert!(cudaforge_catalogue::ATTESTATION_SHA256.bytes()
             .all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(neutral_mmq::RECIPE.codecs.len(), 10);
+        assert_eq!(neutral_mmq::RECIPE.expect("qualified MMQ table").codecs.len(), 10);
         assert_eq!(neutral_recipes::FP8, fp8_recipe::S31_FP8);
         assert_eq!(neutral_recipes::FP4, fp4_recipe::S31_FP4);
         assert_eq!(neutral_recipes::BF16, bf16_recipe::S31_BF16);
@@ -381,7 +373,7 @@ mod tests {
     }
 
 
-    #[cfg(feature = "cuda-dkr-embedded")]
+    #[cfg(candle_dkr_sealed)]
     #[test]
     fn dkr_embedded_catalog_digest_inventory() {
         let rows = embedded::modules();
@@ -471,7 +463,7 @@ mod tests {
     #[cfg(feature = "cuda-dkr-neutral-mmq")]
     #[test]
     fn dkr_s55a_neutral_mmq_matches_frozen_s31_qualified_shapes() {
-        let neutral = neutral_mmq::RECIPE;
+        let neutral = neutral_mmq::RECIPE.expect("qualified MMQ table");
         assert_eq!(neutral.codecs.len(), contract::MMVQ_CODECS.len());
         for codec in contract::MMVQ_CODECS {
             for rows in [1, 64, 65, 129, 1024] {

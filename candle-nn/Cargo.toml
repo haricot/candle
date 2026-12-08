@@ -37,6 +37,7 @@ sha2 = "0.10"
 default = []
 accelerate = ["dep:accelerate-src", "candle/accelerate"]
 cuda = ["candle/cuda"]
+cuda-kernel-catalog = ["cuda-dkr-catalog", "candle/cuda-kernel-catalog"]
 cuda-dkr-catalog = ["cuda", "candle/cuda-dkr-catalog"]
 cuda-dkr-embedded = ["cuda-dkr-catalog", "candle/cuda-dkr-embedded"]
 cuda-dkr-cubin-embedded = ["cuda-dkr-embedded", "candle/cuda-dkr-cubin-embedded"]

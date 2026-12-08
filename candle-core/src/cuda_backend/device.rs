@@ -18,7 +18,7 @@ mod dkr_catalog_requirement;
 #[cfg(feature = "cuda-dkr-catalog")]
 #[path = "dkr_s31.rs"]
 mod dkr_s31;
-#[cfg(any(feature = "cuda-dkr-qualified-default", feature = "cuda-dkr-typed-image"))]
+#[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
 #[path = "dkr_image_policy.rs"]
 mod dkr_image_policy;
 #[cfg(feature = "cuda-dkr-typed-image")]
@@ -82,7 +82,7 @@ pub struct CudaDevice {
     modules: Arc<std::sync::RwLock<ModuleStore>>,
     #[cfg(feature = "cuda-dkr-catalog")]
     dkr_s31: Option<Arc<dkr_s31::ExternalModules>>,
-    #[cfg(any(feature = "cuda-dkr-qualified-default", feature = "cuda-dkr-typed-image"))]
+    #[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
     dkr_image_mode: dkr_image_policy::DkrImageMode,
     #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
     bf16_matmul_route: super::bf16_recipe::Bf16MatmulRoute,
@@ -428,7 +428,7 @@ impl CudaDevice {
             loaded.functions.insert(name.to_owned(),func.clone());
             func
         } else {
-            #[cfg(feature = "cuda-dkr-qualified-default")]
+            #[cfg(candle_dkr_qualified_default)]
             let (module, func) = {
                 let image = self.dkr_s31.as_ref()
                     .and_then(|provider| provider.cubin_for(artifact))
@@ -472,9 +472,9 @@ impl CudaDevice {
                     ),
                 )?
             };
-            #[cfg(not(feature = "cuda-dkr-qualified-default"))]
+            #[cfg(not(candle_dkr_qualified_default))]
             let (module, func) = {
-                #[cfg(feature = "cuda-dkr-cubin-embedded")]
+                #[cfg(candle_dkr_cubin)]
                 let (module, func) = {
                     let image = self.dkr_s31.as_ref()
                         .and_then(|provider| provider.cubin_for(artifact))
@@ -493,7 +493,7 @@ impl CudaDevice {
                     }
                     (module, func)
                 };
-                #[cfg(not(feature = "cuda-dkr-cubin-embedded"))]
+                #[cfg(not(candle_dkr_cubin))]
                 let (module, func) = self.load_dkr_image_entry(artifact.ptx().into(), name)?;
                 (module, func)
             };
@@ -681,16 +681,16 @@ impl CudaDevice {
     ) -> Result<Self> {
         #[cfg(feature = "cuda-dkr-catalog")]
         let dkr_s31 = dkr_s31::ExternalModules::from_env(&context)?.map(Arc::new);
-        #[cfg(any(feature = "cuda-dkr-qualified-default", feature = "cuda-dkr-typed-image"))]
+        #[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
         let dkr_image_mode = {
             // Catalogue admission above already checked exact GPU target,
             // all native manifests, CUBIN digests, and producer attestation.
             let mode = dkr_image_policy::DkrImageMode::from_environment()?;
             if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                #[cfg(feature = "cuda-dkr-qualified-default")]
+                #[cfg(candle_dkr_qualified_default)]
                 eprintln!("DKR_R125_P1_POLICY default=cubin requested={} rollback=verified_ptx source=embedded",
                     mode.as_str());
-                #[cfg(not(feature = "cuda-dkr-qualified-default"))]
+                #[cfg(not(candle_dkr_qualified_default))]
                 eprintln!("DKR_R125_TYPED_POLICY requested={} source=verified_external_pair",
                     mode.as_str());
             }
@@ -701,7 +701,7 @@ impl CudaDevice {
         #[cfg(feature = "cuda-dkr-catalog")]
         if dkr_catalog_requirement::requires_native_catalog(
             cfg!(feature = "cuda-dkr-s31"),
-            cfg!(feature = "cuda-dkr-qualified-default"),
+            cfg!(candle_dkr_qualified_default),
             cfg!(feature = "cuda-dkr-typed-image"),
         ) && dkr_s31.is_none() {
             crate::bail!("native cuda-dkr-catalog requires a verified native catalogue (CANDLE_DKR_S31_DIR or DKR_EMBED_NATIVE_DIR)");
@@ -735,7 +735,7 @@ impl CudaDevice {
             modules: Arc::new(std::sync::RwLock::new(module_store)),
             #[cfg(feature = "cuda-dkr-catalog")]
             dkr_s31,
-            #[cfg(any(feature = "cuda-dkr-qualified-default", feature = "cuda-dkr-typed-image"))]
+            #[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
             dkr_image_mode,
             #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
             bf16_matmul_route,

@@ -17,14 +17,7 @@ pub(super) enum NativeRecipe {
     S31NativeV1,
 }
 
-pub(super) struct MmqGeometry {
-    pub matrix_key: String,
-    pub quant_grid: (u32, u32, u32),
-    pub quant_block: (u32, u32, u32),
-    pub matrix_grid: (u32, u32, u32),
-    pub matrix_block: (u32, u32, u32),
-    pub matrix_shared: u32,
-}
+use dkr_kernel_registry::mmq_recipe::MmqGeometry;
 
 impl NativeRecipe {
     pub(super) fn from_id(id: &str) -> Result<Self, String> {

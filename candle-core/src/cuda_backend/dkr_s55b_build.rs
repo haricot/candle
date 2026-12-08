@@ -1,5 +1,10 @@
 //! S5.5b build-only verifier/compiler for producer-owned typed launch recipes.
 //! This file is compiled by candle-core/build.rs, not linked into the runtime.
+// Qualified S5.5c V1 descriptor, originally emitted by dkr-s31-builder.
+// This identity is scoped to the legacy bundle, not to the generic loader.
+pub(super) const V1_SPEC_SHA256: &str =
+    "0ecc51c1809986bed1a48b588d493db3837eba695ee0ae0048441619c887c8f0";
+
 use sha2::{Digest, Sha256};
 use serde_json::Value;
 use std::{collections::BTreeSet, error::Error, fs, path::Path};
@@ -250,7 +255,9 @@ pub(super) fn generate(
         routed_fields.join(",")
     );
     fs::write(out.join("dkr_neutral_recipes.rs"),format!(
-        "{fp8_generated}{fp4_generated}{bf16_generated}{routed_generated}"
+        "{fp8_generated}{fp4_generated}{bf16_generated}{routed_generated}\
+         pub(super) const RECIPES: Option<(Fp8Recipe, Fp4Recipe, Bf16Recipe, RoutedRecipe)> = \
+         Some((FP8, FP4, BF16, ROUTED));\n"
     ))?;
     println!("cargo:warning=DKR_R124_S55B_RECIPES_EMBEDDED=4");
     Ok(())
