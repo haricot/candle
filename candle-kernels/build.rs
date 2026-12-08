@@ -41,9 +41,8 @@ fn main() -> Result<()> {
     let sealed = env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some()
         || (env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some()
             && SEALED_INPUTS.into_iter().any(|name| env::var_os(name).is_some()));
-    if sealed && (compile_ptx || env::var_os(CUTILE_FEATURE).is_some())
-    {
-        panic!("sealed CUDA catalogue forbids static CUDA producer features and cuTile FFI");
+    if sealed && compile_ptx {
+        panic!("sealed CUDA catalogue forbids built-in CUDA producer features");
     }
     println!("cargo:rustc-check-cfg=cfg(candle_static_ffi)");
     println!("cargo:rustc-check-cfg=cfg(candle_moe_wmma)");
@@ -51,7 +50,7 @@ fn main() -> Result<()> {
     // architecture probe, NVCC, a static archive or a cudart link directive.
     if !compile_ptx {
         if env::var_os(CUTILE_FEATURE).is_some() {
-            panic!("cuda-dkr-catalog without legacy static features does not support the cuTile MoE alignment FFI");
+            panic!("this CUDA catalogue does not provide the cuTile MoE alignment module");
         }
         println!("cargo:warning=CANDLE_DKR_BUILTIN_PTX=disabled; compiled_ptx_modules=0");
         println!("cargo:warning=CANDLE_DKR_STATIC_FFI=disabled; compiled_static_units=0");
@@ -93,6 +92,19 @@ fn main() -> Result<()> {
     let bindings = ptx_builder.build_ptx()?;
     bindings.write(&ptx_path)?;
 
+    // cuTile uses the original device kernels through the CUDA driver. Its
+    // alignment launcher must not be added back to the static MoE archive.
+    if env::var_os(CUTILE_FEATURE).is_some() {
+        KernelBuilder::new()
+            .compute_cap(compute_cap)
+            .source_files(["src/moe/moe_align.cu"])
+            .arg("--expt-relaxed-constexpr")
+            .arg("-std=c++17")
+            .arg("-O3")
+            .build_ptx()?
+            .write(out_dir.join("moe_align_ptx.rs"))?;
+    }
+
     // Static/hybrid compatibility only: native catalogue returned above.
     let mut moe_sources = vec![
         "src/moe/moe_gguf.cu",
@@ -112,9 +124,6 @@ fn main() -> Result<()> {
         "src/mmq_gguf/mmq_instance_q5_k.cu",
         "src/mmq_gguf/mmq_instance_q6_k.cu",
     ];
-    if env::var_os(CUTILE_FEATURE).is_some() {
-        moe_sources.push("src/moe/moe_align.cu");
-    }
 
     // The previously GPU-validated pre-Volta policy omits static WMMA objects.
     if compute_cap < 70 {

@@ -1,11 +1,12 @@
 //! Route-aware grouped matrix multiplication using cuTile.
 #![allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
 
-use candle::cuda_backend::cudarc::driver::{CudaSlice, DevicePtr, DevicePtrMut, DeviceRepr};
+use candle::cuda_backend::cudarc::driver::{
+    CudaSlice, DevicePtr, DevicePtrMut, DeviceRepr, LaunchConfig, PushKernelArg,
+};
 use candle::cuda_backend::{CudaDType, CudaDevice};
 use candle::cutile;
 use candle::{CudaStorage, DType, Layout, Result, Storage, Tensor};
-use candle_kernels::ffi;
 use cutile::cuda_async::device_operation::DeviceOp;
 use cutile::tile_kernel::TileKernel;
 use half::bf16;
@@ -662,43 +663,66 @@ fn launch_alignment<T: CudaDType + DeviceRepr>(
         _ => candle::bail!("cuTile MoE top-k ids must be on CUDA"),
     };
     let topk_ids = storage.as_cuda_slice::<T>()?;
-    let stream = device.cuda_stream();
-    let (topk_ptr, topk_guard) = topk_ids.device_ptr(&stream);
-    let topk_offset = layout
-        .start_offset()
-        .checked_mul(std::mem::size_of::<T>())
-        .ok_or_else(|| candle::Error::msg("cuTile MoE top-k id offset overflow"))?;
-    let topk_ptr = topk_ptr
-        .checked_add(topk_offset as u64)
-        .ok_or_else(|| candle::Error::msg("cuTile MoE top-k id pointer overflow"))?;
-    let (sorted_ptr, sorted_guard) = sorted_token_ids.device_ptr_mut(&stream);
-    let (expert_ptr, expert_guard) = expert_ids.device_ptr_mut(&stream);
-    let (count_ptr, count_guard) = num_tokens_post_padded.device_ptr_mut(&stream);
-    let (cumsum_ptr, cumsum_guard) = cumsum.device_ptr_mut(&stream);
-    let status = unsafe {
-        ffi::candle_launch_moe_align(
-            topk_ptr as *const i32,
-            sorted_ptr as *mut i32,
-            expert_ptr as *mut i32,
-            count_ptr as *mut i32,
-            cumsum_ptr as *mut i32,
-            num_experts as i32,
-            block_size as i32,
-            num_routes as i32,
-            em as i32,
-            stream.cu_stream() as *mut std::ffi::c_void,
-        )
-    };
-    if status != 0 {
-        candle::bail!("cuTile MoE route alignment CUDA launch failed with error {status}")
+    let start = layout.start_offset();
+    let end = start
+        .checked_add(num_routes)
+        .ok_or_else(|| candle::Error::msg("cuTile MoE top-k view overflow"))?;
+    let topk_ids = topk_ids
+        .try_slice(start..end)
+        .ok_or_else(|| candle::Error::msg("cuTile MoE top-k view exceeds storage"))?;
+
+    let align = device.get_or_load_func("candle_moe_align_block_size", &candle_kernels::MOE_ALIGN)?;
+    let scatter = device.get_or_load_func("candle_moe_align_scatter", &candle_kernels::MOE_ALIGN)?;
+    const WARP: i32 = 32;
+    const SCATTER_THREADS: u32 = 256;
+    let padded_experts = num_experts.div_ceil(WARP as usize) as i32 * WARP;
+    let scatter_blocks = num_routes.div_ceil(SCATTER_THREADS as usize).min(65535) as u32;
+    let num_experts = checked_i32(num_experts, "expert count")?;
+    let block_size = checked_i32(block_size, "block size")?;
+    let max_num_tokens_padded = checked_i32(em, "padded route count")?;
+    // The CUDA ABI uses size_t for the route count (64-bit PTX address size).
+    let numel = num_routes as u64;
+    let mut launch = align.builder();
+    launch
+        .arg(&topk_ids)
+        .arg(&mut *sorted_token_ids)
+        .arg(&mut *expert_ids)
+        .arg(&mut *num_tokens_post_padded)
+        .arg(&num_experts)
+        .arg(&padded_experts)
+        .arg(&WARP)
+        .arg(&block_size)
+        .arg(&numel)
+        .arg(&mut *cumsum)
+        .arg(&max_num_tokens_padded);
+    // SAFETY: MoeRouting::new validates count/shape and allocates the buffers
+    // for the original alignment geometry; the view is checked above.
+    unsafe {
+        launch.launch(LaunchConfig {
+            grid_dim: (2, 1, 1),
+            block_dim: (1024, 1, 1),
+            shared_mem_bytes: padded_experts as u32 * 4,
+        })
     }
-    drop((
-        cumsum_guard,
-        count_guard,
-        expert_guard,
-        sorted_guard,
-        topk_guard,
-    ));
+    .map_err(candle::Error::wrap)?;
+
+    let mut launch = scatter.builder();
+    launch
+        .arg(&topk_ids)
+        .arg(&mut *sorted_token_ids)
+        .arg(&mut *cumsum)
+        .arg(&numel)
+        .arg(&num_experts);
+    // SAFETY: this runs on the same stream after alignment; it uses the
+    // initialized expert prefixes, and each valid route has a reserved slot.
+    unsafe {
+        launch.launch(LaunchConfig {
+            grid_dim: (1, scatter_blocks, 1),
+            block_dim: (SCATTER_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        })
+    }
+    .map_err(candle::Error::wrap)?;
     Ok(())
 }
 
@@ -761,6 +785,37 @@ fn checked_u32(value: impl TryInto<u32>, name: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::default_config;
+
+    #[test]
+    #[ignore = "requires a CUDA GPU; exercises alignment PTX, not Tile IR"]
+    fn alignment_ptx_routes_offset_views_and_preserves_padding() -> candle::Result<()> {
+        let device = candle::Device::new_cuda(0)?;
+        let signed = vec![1i32, 1, 2, 0, 0, -1, 4, 2];
+        let unsigned = signed.iter().map(|&id| id as u32).collect::<Vec<_>>();
+        let inputs = [
+            candle::Tensor::from_vec(signed, (4, 2), &device)?,
+            candle::Tensor::from_vec(unsigned, (4, 2), &device)?,
+        ];
+        for input in inputs {
+            let ids = input.narrow(0, 1, 3)?;
+            let routing = super::MoeRouting::new(&ids, 3)?;
+            let stream = routing.device.cuda_stream();
+            let count = stream.clone_dtoh(&routing.num_tokens_post_padded)
+                .map_err(candle::Error::wrap)?;
+            let experts = stream.clone_dtoh(&routing.expert_ids)
+                .map_err(candle::Error::wrap)?;
+            let mut rows = stream.clone_dtoh(&routing.sorted_token_ids)
+                .map_err(candle::Error::wrap)?;
+            assert_eq!(count, [32]);
+            assert_eq!(experts, [0, 2, -1, -1]);
+            rows[..2].sort_unstable();
+            rows[16..18].sort_unstable();
+            assert_eq!(rows[..2], [1, 2]);
+            assert_eq!(rows[16..18], [0, 5]);
+            assert!(rows[2..16].iter().chain(&rows[18..]).all(|&row| row == 6));
+        }
+        Ok(())
+    }
 
     #[test]
     fn tile_config_thresholds() {

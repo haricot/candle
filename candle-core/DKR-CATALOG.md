@@ -41,6 +41,26 @@ cargo check -p candle-nn --features cuda-kernel-catalog
 ```
 
 This checks admission and the Rust build, not kernel execution. The native
-bundle does not cover cuTile's alignment FFI or traditional WMMA launchers.
+bundle does not cover cuTile routing alignment or traditional WMMA launchers.
+The traditional cuTile build now loads its two routing-alignment kernels as
+PTX through Candle's driver cache instead of linking a host launcher. The
+frozen SM61 bundle is unchanged; catalogue builds still cannot opt into
+cuTile unless using the existing non-sealed hybrid build.
+
 The legacy BF16/FP8/FP4 feature names still select their historical kernels in
 hybrid builds; they are not needed by the sealed catalogue consumer.
+
+For the cuTile alignment change, the direct driver launch retains both original
+kernel launch geometries and the original scatter order guarantees. Check the
+generated entry ABI with:
+
+```sh
+cargo test --manifest-path candle-kernels/Cargo.toml --features cutile moe_alignment_ptx_entry_parameter_widths
+```
+
+On a CUDA GPU supported by the selected toolkit, the dedicated regression
+test also checks offset views, inactive routes, expert bins and padding:
+
+```sh
+cargo test -p candle-nn --features cutile --lib alignment_ptx_routes_offset_views_and_preserves_padding -- --ignored
+```

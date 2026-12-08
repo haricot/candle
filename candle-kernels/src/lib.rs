@@ -3,6 +3,11 @@ mod ptx {
     include!(concat!(env!("OUT_DIR"), "/ptx.rs"));
 }
 
+#[cfg(all(feature = "cutile", candle_builtin_ptx))]
+mod moe_align_ptx {
+    include!(concat!(env!("OUT_DIR"), "/moe_align_ptx.rs"));
+}
+
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Id {
@@ -17,9 +22,10 @@ pub enum Id {
     Sort,
     Ternary,
     Unary,
+    MoeAlign,
 }
 
-pub const ALL_IDS: [Id; 11] = [
+pub const ALL_IDS: [Id; 12] = [
     Id::Affine,
     Id::Binary,
     Id::Cast,
@@ -31,6 +37,7 @@ pub const ALL_IDS: [Id; 11] = [
     Id::Sort,
     Id::Ternary,
     Id::Unary,
+    Id::MoeAlign,
 ];
 
 pub struct Module {
@@ -90,6 +97,15 @@ mdl!(SORT, Sort);
 mdl!(TERNARY, Ternary);
 mdl!(UNARY, Unary);
 
+/// cuTile route-alignment module; not part of the frozen SM61 catalogue.
+pub const MOE_ALIGN: Module = Module {
+    index: module_index(Id::MoeAlign),
+    #[cfg(all(feature = "cutile", candle_builtin_ptx))]
+    ptx: Some(moe_align_ptx::MOE_ALIGN),
+    #[cfg(not(all(feature = "cutile", candle_builtin_ptx)))]
+    ptx: None,
+};
+
 /// Build-time evidence: no static PTX payload is linked in the decoupled mode.
 pub const BUILTIN_PTX_ENABLED: bool = cfg!(candle_builtin_ptx);
 
@@ -108,6 +124,33 @@ mod tests {
         let expected = !cfg!(feature = "cuda-dkr-catalog") || cfg!(feature = "cuda-dkr-hybrid-static");
         assert_eq!(BUILTIN_PTX_ENABLED, expected);
         assert_eq!(STATIC_FFI_ENABLED, expected);
+        assert_eq!(MOE_ALIGN.index(), modules.len());
+        assert_eq!(ALL_IDS.len(), modules.len() + 1);
+        assert_eq!(MOE_ALIGN.static_ptx().is_some(), expected && cfg!(feature = "cutile"));
+    }
+
+    #[cfg(feature = "cutile")]
+    #[test]
+    fn moe_alignment_ptx_entry_parameter_widths() {
+        fn widths(ptx: &str, name: &str) -> Vec<u32> {
+            let signature = ptx.split_once(&format!(".entry {name}(")).unwrap().1;
+            let (params, _) = signature.split_once(')').unwrap();
+            params.split(',')
+                .map(|p| {
+                    let mut words = p.split_whitespace();
+                    assert_eq!(words.next(), Some(".param"));
+                    match words.next().unwrap() {
+                        ".u64" | ".b64" => 64,
+                        ".u32" | ".b32" => 32,
+                        other => panic!("unexpected PTX parameter type: {other}"),
+                    }
+                })
+                .collect()
+        }
+        let ptx = MOE_ALIGN.ptx();
+        assert_eq!(widths(ptx, "candle_moe_align_block_size"),
+            [64, 64, 64, 64, 32, 32, 32, 32, 64, 64, 32]);
+        assert_eq!(widths(ptx, "candle_moe_align_scatter"), [64, 64, 64, 64, 32]);
     }
 }
 
