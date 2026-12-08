@@ -3,6 +3,8 @@
 pub mod cutile;
 #[cfg(feature = "cuda-dkr-catalog")]
 mod dkr_moe;
+#[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+mod wmma_ptx;
 
 #[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
 use candle::cuda_backend::kernels::{
@@ -181,6 +183,21 @@ pub fn moe_gemm(
     }
     #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     {
+        // Keep the legacy prefill/GGUF paths and the default decode as
+        // controls until the optional PTX decode passes physical parity.
+        if !is_prefill && std::env::var_os("CANDLE_MOE_WMMA_DECODE").as_deref()
+            == Some(std::ffi::OsStr::new("ptx"))
+        {
+            match input.dtype() {
+                DType::F16 if compiled_moe_backend(0) == Some(MoeBackend::Wmma) =>
+                    return wmma_ptx::decode::<f16>(
+                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk),
+                DType::BF16 if compiled_moe_backend(1) == Some(MoeBackend::Wmma) =>
+                    return wmma_ptx::decode::<bf16>(
+                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk),
+                _ => {} // Pascal/SIMT and unsupported dtypes keep their current route.
+            }
+        }
         match input.dtype() {
             DType::F16 => cuda_fwd::<f16>(
                 input,

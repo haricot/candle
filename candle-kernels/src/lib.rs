@@ -23,9 +23,10 @@ pub enum Id {
     Ternary,
     Unary,
     MoeAlign,
+    MoeWmma,
 }
 
-pub const ALL_IDS: [Id; 12] = [
+pub const ALL_IDS: [Id; 13] = [
     Id::Affine,
     Id::Binary,
     Id::Cast,
@@ -38,6 +39,7 @@ pub const ALL_IDS: [Id; 12] = [
     Id::Ternary,
     Id::Unary,
     Id::MoeAlign,
+    Id::MoeWmma,
 ];
 
 pub struct Module {
@@ -106,6 +108,20 @@ pub const MOE_ALIGN: Module = Module {
     ptx: None,
 };
 
+#[cfg(candle_moe_wmma)]
+mod moe_wmma_ptx {
+    include!(concat!(env!("OUT_DIR"), "/moe_wmma_ptx.rs"));
+}
+
+/// Dense WMMA decode PTX for the traditional producer, never built on Pascal.
+pub const MOE_WMMA: Module = Module {
+    index: module_index(Id::MoeWmma),
+    #[cfg(candle_moe_wmma)]
+    ptx: Some(moe_wmma_ptx::MOE_WMMA),
+    #[cfg(not(candle_moe_wmma))]
+    ptx: None,
+};
+
 /// Build-time evidence: no static PTX payload is linked in the decoupled mode.
 pub const BUILTIN_PTX_ENABLED: bool = cfg!(candle_builtin_ptx);
 
@@ -125,28 +141,50 @@ mod tests {
         assert_eq!(BUILTIN_PTX_ENABLED, expected);
         assert_eq!(STATIC_FFI_ENABLED, expected);
         assert_eq!(MOE_ALIGN.index(), modules.len());
-        assert_eq!(ALL_IDS.len(), modules.len() + 1);
+        assert_eq!(MOE_WMMA.index(), modules.len() + 1);
+        assert_eq!(ALL_IDS.len(), modules.len() + 2);
+        assert_eq!(MOE_WMMA.static_ptx().is_some(), cfg!(candle_moe_wmma));
         assert_eq!(MOE_ALIGN.static_ptx().is_some(), expected && cfg!(feature = "cutile"));
+    }
+
+    #[cfg(any(feature = "cutile", candle_moe_wmma))]
+    fn widths(ptx: &str, name: &str) -> Vec<u32> {
+        let signature = ptx.split_once(&format!(".entry {name}(")).unwrap().1;
+        let (params, _) = signature.split_once(')').unwrap();
+        params.split(',')
+            .map(|p| {
+                let mut words = p.split_whitespace();
+                assert_eq!(words.next(), Some(".param"));
+                match words.next().unwrap() {
+                    ".u64" | ".b64" => 64,
+                    ".u32" | ".b32" => 32,
+                    other => panic!("unexpected PTX parameter type: {other}"),
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(candle_moe_wmma)]
+    #[test]
+    fn moe_wmma_decode_ptx_entry_widths_and_target() {
+        let ptx = MOE_WMMA.ptx();
+        let launch = [64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32];
+        assert_eq!(widths(ptx, "candle_wmma_decode_count"), [64, 64, 32, 32]);
+        assert_eq!(widths(ptx, "candle_wmma_decode_scan"), [64, 64, 32]);
+        assert_eq!(widths(ptx, "candle_wmma_decode_f16"), launch);
+        let cc: u32 = env!("CANDLE_CUDA_COMPUTE_CAP").parse().unwrap();
+        assert_eq!(ptx.lines().filter(|line| line.starts_with(".target ")).count(), 1);
+        assert!(ptx.contains(&format!(".target sm_{cc}")));
+        if cc >= 80 {
+            assert_eq!(widths(ptx, "candle_wmma_decode_bf16"), launch);
+        } else {
+            assert!(!ptx.contains(".entry candle_wmma_decode_bf16("));
+        }
     }
 
     #[cfg(feature = "cutile")]
     #[test]
     fn moe_alignment_ptx_entry_parameter_widths() {
-        fn widths(ptx: &str, name: &str) -> Vec<u32> {
-            let signature = ptx.split_once(&format!(".entry {name}(")).unwrap().1;
-            let (params, _) = signature.split_once(')').unwrap();
-            params.split(',')
-                .map(|p| {
-                    let mut words = p.split_whitespace();
-                    assert_eq!(words.next(), Some(".param"));
-                    match words.next().unwrap() {
-                        ".u64" | ".b64" => 64,
-                        ".u32" | ".b32" => 32,
-                        other => panic!("unexpected PTX parameter type: {other}"),
-                    }
-                })
-                .collect()
-        }
         let ptx = MOE_ALIGN.ptx();
         assert_eq!(widths(ptx, "candle_moe_align_block_size"),
             [64, 64, 64, 64, 32, 32, 32, 32, 64, 64, 32]);

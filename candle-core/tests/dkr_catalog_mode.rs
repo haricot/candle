@@ -34,7 +34,7 @@ fn dkr_catalog_builtin_ptx_omitted() {
         "catalogue-only test must not be unified with static legacy producer features");
     let modules = [kernels::AFFINE, kernels::BINARY, kernels::CAST, kernels::CONV,
         kernels::FILL, kernels::INDEXING, kernels::QUANTIZED, kernels::REDUCE,
-        kernels::SORT, kernels::TERNARY, kernels::UNARY, kernels::MOE_ALIGN];
+        kernels::SORT, kernels::TERNARY, kernels::UNARY, kernels::MOE_ALIGN, kernels::MOE_WMMA];
     assert_eq!(modules.len(), kernels::ALL_IDS.len());
     for (index, module) in modules.iter().enumerate() {
         assert_eq!(module.index(), index);

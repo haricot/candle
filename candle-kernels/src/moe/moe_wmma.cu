@@ -63,7 +63,11 @@ constexpr int K_BLK = WMMA_K;           // 16
  *  @param size_k           Input hidden dimension
 */
 template<typename T, int WMMA_M, int WMMA_N, int WARPS_N>
+#ifdef CANDLE_WMMA_DECODE_PTX
+__device__ __forceinline__ void moe_gemm_grouped_kernel(
+#else
 __global__ void moe_gemm_grouped_kernel(
+#endif
     const T* __restrict__ input,           // [size_m, size_k]
     const T* __restrict__ weights,         // [num_experts, size_n, size_k]
     const int32_t* __restrict__ sorted_token_ids, // [size_m]
@@ -156,6 +160,12 @@ __global__ void moe_gemm_grouped_kernel(
                 if (m_seg < num_rows_in_segment && k_global < size_k) {
                     int token_pair_index = segment_start + m_seg; 
                     int token_index = sorted_token_ids[token_pair_index];
+#ifdef CANDLE_WMMA_DECODE_PTX
+                    if (token_index < 0 || token_index >= size_m) {
+                        *reinterpret_cast<VecT*>(&A_sh[m_local * K_BLK + k_local]) = zero_vec;
+                        continue;
+                    }
+#endif
                     int input_index = token_index / (topk_weights? 1: topk);
                     *reinterpret_cast<VecT*>(&A_sh[m_local * K_BLK + k_local]) = *reinterpret_cast<const VecT*>(
                         &input[(size_t)input_index * size_k + k_global]
@@ -206,6 +216,9 @@ __global__ void moe_gemm_grouped_kernel(
                 int token_pair_index = segment_start + m_seg;
                 if (token_pair_index < size_m) {
                     int token_index = sorted_token_ids[token_pair_index];
+#ifdef CANDLE_WMMA_DECODE_PTX
+                    if (token_index < 0 || token_index >= size_m) continue;
+#endif
                     float val = C_sh[m_local_c * N_BLK + n_local_c]; 
                     if (topk_weights) {
                         val *= topk_weights[token_index];
@@ -218,6 +231,37 @@ __global__ void moe_gemm_grouped_kernel(
 }
 
 }
+
+#ifdef CANDLE_WMMA_DECODE_PTX
+// Count only valid expert IDs; the same light prefix-sum kernel provides
+// offsets. The Rust launcher bounds the expert count and owns the scratch.
+extern "C" __global__ void candle_wmma_decode_count(
+    const int32_t* experts, int32_t* counts, int size_m, int num_experts
+) {
+    // Use an unsigned index so the final partial block cannot wrap signed int.
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < static_cast<uint32_t>(size_m)) {
+        const int expert = experts[i];
+        if (expert >= 0 && expert < num_experts) atomicAdd(&counts[expert], 1);
+    }
+}
+
+#define CANDLE_WMMA_DECODE_ENTRY(NAME, T) \
+extern "C" __global__ void NAME( \
+    const T* input, const T* weights, const int32_t* sorted_token_ids, \
+    const int32_t* expert_offsets, const float* topk_weights, T* output, \
+    int num_experts, int topk, int size_m, int size_n, int size_k \
+) { \
+    vllm_rs::moe_gemm_grouped_kernel<T, 8, 32, 1>( \
+        input, weights, sorted_token_ids, expert_offsets, topk_weights, output, \
+        num_experts, topk, size_m, size_n, size_k); \
+}
+CANDLE_WMMA_DECODE_ENTRY(candle_wmma_decode_f16, half)
+#ifndef NO_BF16_KERNEL
+CANDLE_WMMA_DECODE_ENTRY(candle_wmma_decode_bf16, nv_bfloat16)
+#endif
+
+#else // The original CUDA runtime fallback and prefill are unchanged.
 
 #define LAUNCH_MOE_WMMA(DTYPE, WMMA_M, WMMA_N, WARPS_N)\
     vllm_rs::moe_gemm_grouped_kernel<DTYPE, WMMA_M, WMMA_N, WARPS_N><<<grid, block, smem_bytes, stream>>>(\
@@ -285,3 +329,4 @@ extern "C" void moe_gemm_wmma(
     }
 #endif
 }
+#endif // CANDLE_WMMA_DECODE_PTX

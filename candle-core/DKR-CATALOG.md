@@ -64,3 +64,18 @@ test also checks offset views, inactive routes, expert bins and padding:
 ```sh
 cargo test -p candle-nn --features cutile --lib alignment_ptx_routes_offset_views_and_preserves_padding -- --ignored
 ```
+
+### Dense WMMA decode pilot
+
+On an SM70+ traditional CUDA build, `CANDLE_MOE_WMMA_DECODE=ptx`
+opts into the driver-loaded dense WMMA decode path (BF16 requires SM80+).
+It retains the 8×32 decode tile and the existing light prefix scan. The default,
+WMMA prefill, GGUF, Pascal/SIMT and the frozen embedded SM61 catalogue do not
+switch. The pilot has not replaced the static host path as the default.
+
+For a physical comparison on supported hardware, leave the opt-in variable
+**unset** and run the paired static/PTX regression:
+
+```sh
+cargo test -p candle-nn --features cuda --lib wmma_dense_decode_matches_legacy -- --ignored
+```
