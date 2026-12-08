@@ -17,12 +17,121 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod cudnn;
 #[cfg(feature = "cutile")]
 pub mod cutile;
+#[allow(dead_code)]
+#[path = "../../../candle-kernels/dkr_bf16_recipe.rs"]
+pub(crate) mod bf16_recipe;
+#[cfg(feature = "cuda-dkr-catalog")]
+#[path = "../../../candle-kernels/dkr_routed_recipe.rs"]
+mod routed_recipe;
 mod device;
 mod error;
 mod utils;
-pub use device::{CudaDevice, DeviceId};
+pub use device::{CudaDevice, DeviceId, CudaFunc};
+#[cfg(feature = "cuda-dkr-catalog")]
+pub use dkr_kernel_registry::telemetry as dkr_telemetry;
 pub use error::{CudaError, WrapErr};
 pub use utils::{Map1, Map1Any, Map2, Map2Any, Map2InPlace, Map3, S};
+
+#[cfg(feature = "cudnn")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CudnnConvFallback {
+    Unsupported,
+    ExecutionFailed,
+}
+
+#[cfg(feature = "cudnn")]
+fn cudnn_conv_fallback(err: &crate::Error) -> Option<CudnnConvFallback> {
+    use cudarc::cudnn::{sys::cudnnStatus_t, CudnnError};
+
+    match err {
+        crate::Error::WithBacktrace { inner, .. }
+        | crate::Error::Context { inner, .. }
+        | crate::Error::WithPath { inner, .. } => cudnn_conv_fallback(inner),
+        crate::Error::Cuda(inner) => match inner.downcast_ref::<CudnnError>()?.0 {
+            cudnnStatus_t::CUDNN_STATUS_NOT_SUPPORTED
+            | cudnnStatus_t::CUDNN_STATUS_NOT_SUPPORTED_ARCH_MISMATCH => {
+                Some(CudnnConvFallback::Unsupported)
+            }
+            cudnnStatus_t::CUDNN_STATUS_EXECUTION_FAILED => {
+                Some(CudnnConvFallback::ExecutionFailed)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(all(test, feature = "cudnn"))]
+mod cudnn_fallback_classifier_tests {
+    use super::{cudnn_conv_fallback, CudnnConvFallback};
+    use cudarc::cudnn::{sys::cudnnStatus_t, CudnnError};
+
+    fn classify(status: cudnnStatus_t) -> Option<CudnnConvFallback> {
+        let err = crate::Error::Cuda(Box::new(CudnnError(status))).bt();
+        cudnn_conv_fallback(&err)
+    }
+
+    #[test]
+    fn unsupported_statuses_are_recoverable() {
+        assert_eq!(
+            classify(cudnnStatus_t::CUDNN_STATUS_NOT_SUPPORTED),
+            Some(CudnnConvFallback::Unsupported)
+        );
+        assert_eq!(
+            classify(cudnnStatus_t::CUDNN_STATUS_NOT_SUPPORTED_ARCH_MISMATCH),
+            Some(CudnnConvFallback::Unsupported)
+        );
+    }
+
+    #[test]
+    fn execution_failure_requires_pre_volta_policy() {
+        assert_eq!(
+            classify(cudnnStatus_t::CUDNN_STATUS_EXECUTION_FAILED),
+            Some(CudnnConvFallback::ExecutionFailed)
+        );
+    }
+
+    #[test]
+    fn unrelated_statuses_are_not_silently_swallowed() {
+        assert_eq!(classify(cudnnStatus_t::CUDNN_STATUS_BAD_PARAM), None);
+    }
+
+    #[test]
+    fn synthetic_quarantine_routes_generic_conv1d_conv2d() -> crate::Result<()> {
+        // This test explicitly simulates the policy transition caused by an
+        // EXECUTION_FAILED cuDNN status. It does not claim to reproduce an
+        // actual cuDNN library failure; the normal cuDNN suite runs separately.
+        assert_eq!(
+            classify(cudnnStatus_t::CUDNN_STATUS_EXECUTION_FAILED),
+            Some(CudnnConvFallback::ExecutionFailed)
+        );
+        let device = crate::Device::new_cuda(0)?;
+        let cuda = device.as_cuda_device()?;
+        assert!(!super::cudnn::convolution_is_disabled(cuda.id()));
+        assert!(
+            super::cudnn::disable_convolution_after_execution_failure(cuda),
+            "GPU must be pre-Volta for this physical SM61 regression"
+        );
+        assert!(super::cudnn::convolution_is_disabled(cuda.id()));
+
+        let x1 = crate::Tensor::ones((1, 1, 5), crate::DType::F32, &device)?;
+        let w1 = crate::Tensor::ones((1, 1, 3), crate::DType::F32, &device)?;
+        let out1 = x1.conv1d(&w1, 0, 1, 1, 1)?;
+        assert_eq!(out1.dims(), [1, 1, 3]);
+        let values1 = out1.flatten_all()?.to_vec1::<f32>()?;
+        assert!(values1.iter().all(|v| (*v - 3.0).abs() < 1e-4));
+
+        let x2 = crate::Tensor::ones((1, 1, 5, 5), crate::DType::F32, &device)?;
+        let w2 = crate::Tensor::ones((1, 1, 3, 3), crate::DType::F32, &device)?;
+        let out2 = x2.conv2d(&w2, 0, 1, 1, 1)?;
+        assert_eq!(out2.dims(), [1, 1, 3, 3]);
+        let values2 = out2.flatten_all()?.to_vec1::<f32>()?;
+        assert!(values2.iter().all(|v| (*v - 9.0).abs() < 1e-4));
+        assert!(super::cudnn::convolution_is_disabled(cuda.id()));
+        device.synchronize()?;
+        Ok(())
+    }
+}
 
 type ParamCache = HashMap<(DeviceId, Vec<usize>), Arc<CudaSlice<usize>>>;
 
@@ -129,8 +238,15 @@ impl Map1 for Clone {
     }
 }
 
+fn cuda_kernel_dtype_name(dtype: DType) -> &'static str {
+    match dtype {
+        DType::F8E4M3 => "f8_e4m3",
+        _ => dtype.as_str(),
+    }
+}
+
 pub fn kernel_name<T: WithDType>(root: &str) -> String {
-    let dtype = T::DTYPE.as_str();
+    let dtype = cuda_kernel_dtype_name(T::DTYPE);
     format!("{root}_{dtype}")
 }
 
@@ -161,6 +277,7 @@ impl Map1 for Affine {
         barg!(builder, T::from_f64(self.1));
         // SAFETY: ffi.
         unsafe { builder.launch(cfg).w() }?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -191,6 +308,7 @@ impl Map1 for Elu {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -239,6 +357,7 @@ impl Map1 for Im2Col1D {
         builder.arg(&dst);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(dst)
     }
 }
@@ -292,6 +411,7 @@ impl Map1 for Im2Col {
         builder.arg(&dst);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(dst)
     }
 }
@@ -322,6 +442,7 @@ impl Map1 for Powf {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -406,6 +527,7 @@ impl Map1Any for FastReduce<'_> {
             builder.arg(&out);
             // SAFETY: ffi.
             unsafe { builder.launch(cfg) }.w()?;
+            func.record_submission();
             Ok(S::U32(out))
         } else {
             // SAFETY: filled in by the follow up kernel.
@@ -419,6 +541,7 @@ impl Map1Any for FastReduce<'_> {
             builder.arg(&out);
             // SAFETY: ffi.
             unsafe { builder.launch(cfg) }.w()?;
+            func.record_submission();
             Ok(wrap(out))
         }
     }
@@ -448,6 +571,7 @@ impl<U: UnaryOpT> Map1 for U {
         builder.arg(&mut out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -507,6 +631,7 @@ impl Map1 for IndexSelect<'_> {
         barg!(builder, right_size);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -560,6 +685,7 @@ impl Map1 for Gather<'_> {
         barg!(builder, right_sz);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -614,6 +740,7 @@ impl Map2InPlace for IndexAdd<'_> {
         barg!(builder, left_sz, src_dim_sz, dst_dim_sz, right_sz);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(())
     }
 }
@@ -666,6 +793,7 @@ impl Map2InPlace for Scatter<'_> {
         barg!(builder, left_sz, src_dim_sz, dst_dim_sz, right_sz);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(())
     }
 }
@@ -718,6 +846,7 @@ impl Map2InPlace for ScatterAdd<'_> {
         barg!(builder, left_sz, src_dim_sz, dst_dim_sz, right_sz);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(())
     }
 }
@@ -762,6 +891,7 @@ impl Map2 for Conv1D<'_> {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -805,6 +935,7 @@ impl Map2 for Conv2D<'_> {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -833,6 +964,7 @@ impl Map1 for Col2Im1D {
         builder.arg(col);
         builder.arg(&mut im);
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(im)
     }
 }
@@ -881,6 +1013,7 @@ impl Map2 for ConvTranspose1D<'_> {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -930,6 +1063,7 @@ impl Map2 for ConvTranspose2D<'_> {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -987,6 +1121,7 @@ impl Map1 for Pool2D {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -1027,6 +1162,7 @@ impl Map1 for UpsampleNearest2D {
         builder.arg(&out);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -1079,6 +1215,7 @@ impl Map1 for UpsampleBilinear2D {
 
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -1137,6 +1274,7 @@ impl Map2 for WhereCond<'_> {
         builder.arg(&out);
         // SAFETY: ffi
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -1173,6 +1311,7 @@ impl<U: crate::op::BinaryOpT> Map2 for U {
         builder.arg(&out);
         // SAFETY: ffi
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(out)
     }
 }
@@ -1218,6 +1357,7 @@ impl Map2Any for Cmp {
         builder.arg(&out);
         // SAFETY: ffi
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(S::U8(out))
     }
 }
@@ -1491,6 +1631,113 @@ fn gemm_config<T>(
     })
 }
 
+impl CudaStorage {
+    fn conv1d_cuda(
+        &self,
+        l: &Layout,
+        kernel: &Self,
+        kernel_l: &Layout,
+        params: &crate::conv::ParamsConv1D,
+    ) -> Result<Self> {
+        const USE_IM2COL_CONV1D: bool = true;
+
+        let device = self.device().clone();
+        if !USE_IM2COL_CONV1D {
+            let slice = Conv1D(params).map(&self.slice, l, &kernel.slice, kernel_l, &device)?;
+            return Ok(Self { slice, device });
+        }
+
+        let col = Im2Col1D {
+            l_k: params.k_size,
+            stride: params.stride,
+            dilation: params.dilation,
+            padding: params.padding,
+        }
+        .map(&self.slice, &device, l)?;
+        let col = Self { slice: col, device };
+        let l_out = params.l_out();
+        let b = params.b_size;
+        let n = params.c_out;
+        let k = params.k_size * params.c_in;
+        let m = l_out;
+        let col_l = Layout::contiguous((b * m, k));
+        let res = if kernel_l.is_contiguous() {
+            let kernel_l =
+                Layout::contiguous_with_offset((n, k), kernel_l.start_offset()).transpose(0, 1)?;
+            col.matmul(kernel, (1, b * m, n, k), &col_l, &kernel_l)?
+        } else {
+            // Make the kernel contiguous if not already the case.
+            let mut kernel_c = unsafe {
+                self.device()
+                    .alloc_uninit(kernel_l.shape(), kernel.dtype())?
+            };
+            kernel.copy_strided_src(&mut kernel_c, 0, kernel_l)?;
+            let kernel_l =
+                Layout::contiguous_with_offset((n, k), kernel_l.start_offset()).transpose(0, 1)?;
+            col.matmul(kernel, (1, b * m, n, k), &col_l, &kernel_l)?
+        };
+        let res_l = Layout::contiguous((b, l_out, n)).transpose(1, 2)?;
+        let mut res_t = unsafe { self.device().alloc_uninit(res_l.shape(), res.dtype())? };
+        res.copy_strided_src(&mut res_t, 0, &res_l)?;
+        Ok(res_t)
+    }
+
+    fn conv2d_cuda(
+        &self,
+        l: &Layout,
+        kernel: &Self,
+        kernel_l: &Layout,
+        params: &crate::conv::ParamsConv2D,
+    ) -> Result<Self> {
+        const USE_IM2COL_CONV2D: bool = true;
+
+        let device = self.device().clone();
+        if !USE_IM2COL_CONV2D {
+            let slice = Conv2D(params).map(&self.slice, l, &kernel.slice, kernel_l, &device)?;
+            return Ok(Self { slice, device });
+        }
+
+        let col = Im2Col {
+            h_k: params.k_h,
+            w_k: params.k_w,
+            stride: params.stride,
+            dilation: params.dilation,
+            padding: params.padding,
+        }
+        .map(&self.slice, &device, l)?;
+        let col = Self { slice: col, device };
+        let h_out = params.out_h();
+        let w_out = params.out_w();
+        let b = params.b_size;
+        let n = params.c_out;
+        let k = params.k_h * params.k_w * params.c_in;
+        let m = h_out * w_out;
+        let col_l = Layout::contiguous((b * m, k));
+        let res = if kernel_l.is_contiguous() {
+            let kernel_l =
+                Layout::contiguous_with_offset((n, k), kernel_l.start_offset()).transpose(0, 1)?;
+            col.matmul(kernel, (1, b * m, n, k), &col_l, &kernel_l)?
+        } else {
+            // Make the kernel contiguous if not already the case. copy_strided_src writes the
+            // materialized kernel starting at offset 0, so the matmul layout must use offset 0,
+            // not the original (strided) kernel's start offset.
+            let mut kernel_c = unsafe {
+                self.device()
+                    .alloc_uninit(kernel_l.shape(), kernel.dtype())?
+            };
+            kernel.copy_strided_src(&mut kernel_c, 0, kernel_l)?;
+            let kernel_l = Layout::contiguous_with_offset((n, k), 0).transpose(0, 1)?;
+            col.matmul(&kernel_c, (1, b * m, n, k), &col_l, &kernel_l)?
+        };
+        let res_l = Layout::contiguous((b, h_out, w_out, n))
+            .transpose(1, 2)?
+            .transpose(1, 3)?;
+        let mut res_t = unsafe { self.device().alloc_uninit(res_l.shape(), res.dtype())? };
+        res.copy_strided_src(&mut res_t, 0, &res_l)?;
+        Ok(res_t)
+    }
+}
+
 impl BackendStorage for CudaStorage {
     type Device = CudaDevice;
 
@@ -1560,6 +1807,7 @@ impl BackendStorage for CudaStorage {
         barg!(builder, src);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(())
     }
 
@@ -1598,7 +1846,11 @@ impl BackendStorage for CudaStorage {
         };
         let inp = &inp;
 
-        let kernel_name = format!("cast_{}_{}", self.dtype().as_str(), dtype.as_str());
+        let kernel_name = format!(
+            "cast_{}_{}",
+            cuda_kernel_dtype_name(self.dtype()),
+            cuda_kernel_dtype_name(dtype)
+        );
         let func = dev.get_or_load_func(&kernel_name, &kernels::CAST)?;
         let slice = match dtype {
             DType::U8 => {
@@ -1610,6 +1862,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::U8(out)
             }
             DType::U32 => {
@@ -1621,6 +1874,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::U32(out)
             }
             DType::I64 => {
@@ -1632,6 +1886,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::I64(out)
             }
             DType::BF16 => {
@@ -1643,6 +1898,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::BF16(out)
             }
             DType::F16 => {
@@ -1654,6 +1910,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::F16(out)
             }
             DType::F32 => {
@@ -1665,6 +1922,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::F32(out)
             }
             DType::F64 => {
@@ -1676,6 +1934,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::F64(out)
             }
             DType::F8E4M3 => {
@@ -1687,6 +1946,7 @@ impl BackendStorage for CudaStorage {
                 barg!(builder, *inp);
                 builder.arg(&out);
                 unsafe { builder.launch(cfg) }.w()?;
+                func.record_submission();
                 CudaStorageSlice::F8E4M3(out)
             }
             DType::I16 | DType::I32 => {
@@ -1835,47 +2095,7 @@ impl BackendStorage for CudaStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConv1D,
     ) -> Result<Self> {
-        const USE_IM2COL_CONV1D: bool = true;
-
-        let device = self.device().clone();
-        if !USE_IM2COL_CONV1D {
-            let slice = Conv1D(params).map(&self.slice, l, &kernel.slice, kernel_l, &device)?;
-            return Ok(Self { slice, device });
-        }
-
-        let col = Im2Col1D {
-            l_k: params.k_size,
-            stride: params.stride,
-            dilation: params.dilation,
-            padding: params.padding,
-        }
-        .map(&self.slice, &device, l)?;
-        let col = Self { slice: col, device };
-        let l_out = params.l_out();
-        let b = params.b_size;
-        let n = params.c_out;
-        let k = params.k_size * params.c_in;
-        let m = l_out;
-        let col_l = Layout::contiguous((b * m, k));
-        let res = if kernel_l.is_contiguous() {
-            let kernel_l =
-                Layout::contiguous_with_offset((n, k), kernel_l.start_offset()).transpose(0, 1)?;
-            col.matmul(kernel, (1, b * m, n, k), &col_l, &kernel_l)?
-        } else {
-            // Make the kernel contiguous if not already the case.
-            let mut kernel_c = unsafe {
-                self.device()
-                    .alloc_uninit(kernel_l.shape(), kernel.dtype())?
-            };
-            kernel.copy_strided_src(&mut kernel_c, 0, kernel_l)?;
-            let kernel_l =
-                Layout::contiguous_with_offset((n, k), kernel_l.start_offset()).transpose(0, 1)?;
-            col.matmul(kernel, (1, b * m, n, k), &col_l, &kernel_l)?
-        };
-        let res_l = Layout::contiguous((b, l_out, n)).transpose(1, 2)?;
-        let mut res_t = unsafe { self.device().alloc_uninit(res_l.shape(), res.dtype())? };
-        res.copy_strided_src(&mut res_t, 0, &res_l)?;
-        Ok(res_t)
+        self.conv1d_cuda(l, kernel, kernel_l, params)
     }
 
     #[cfg(feature = "cudnn")]
@@ -1886,65 +2106,96 @@ impl BackendStorage for CudaStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConv1D,
     ) -> Result<Self> {
-        let device = self.device().clone();
         if !kernel_l.is_contiguous() {
-            let slice = Conv1D(params).map(&self.slice, inp_l, &kernel.slice, kernel_l, &device)?;
-            return Ok(Self { slice, device });
+            return self.conv1d_cuda(inp_l, kernel, kernel_l, params);
+        }
+        let device = self.device().clone();
+        if crate::cudnn::convolution_is_disabled(device.id()) {
+            return self.conv1d_cuda(inp_l, kernel, kernel_l, params);
         }
         let l_out = params.l_out();
         let dst_el = params.c_out * l_out * params.b_size;
-        let slice = match (&self.slice, &kernel.slice) {
-            (S::U8(inp), S::U8(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<u8>(dst_el)? };
-                crate::cudnn::launch_conv1d::<u8, u8>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::U8(out)
-            }
-            (S::BF16(inp), S::BF16(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<bf16>(dst_el)? };
-                // Only PSEUDO_BFLOAT16_CONFIG is supported in cudnn, there is no "true bfloat16"
-                // version.
-                // https://docs.nvidia.com/deeplearning/cudnn/latest/api/cudnn-cnn-library.html#id88
-                crate::cudnn::launch_conv1d::<bf16, f32>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::BF16(out)
-            }
-            (S::F16(inp), S::F16(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<f16>(dst_el)? };
-                crate::cudnn::launch_conv1d::<f16, f16>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::F16(out)
-            }
-            (S::F32(inp), S::F32(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<f32>(dst_el)? };
-                crate::cudnn::launch_conv1d::<f32, f32>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::F32(out)
-            }
-            (S::F64(inp), S::F64(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<f64>(dst_el)? };
-                crate::cudnn::launch_conv1d::<f64, f64>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::F64(out)
-            }
-            (S::U32(_), S::U32(_)) => Err(CudaError::InternalError("conv1d does not support u32"))?,
-            (S::I16(_), S::I16(_)) => Err(CudaError::InternalError("conv1d does not support i16"))?,
-            (S::I32(_), S::I32(_)) => Err(CudaError::InternalError("conv1d does not support i32"))?,
-            (S::I64(_), S::I64(_)) => Err(CudaError::InternalError("conv1d does not support i64"))?,
-            (S::F8E4M3(_), S::F8E4M3(_)) => {
-                Err(CudaError::InternalError("conv1d does not support f8e4m3"))?
-            }
-            _ => Err(CudaError::InternalError("dtype mismatch in conv1d"))?,
+        let slice = match (|| -> Result<S> {
+            let slice = match (&self.slice, &kernel.slice) {
+                (S::U8(inp), S::U8(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<u8>(dst_el)? };
+                    crate::cudnn::launch_conv1d::<u8, u8>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::U8(out)
+                }
+                (S::BF16(inp), S::BF16(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<bf16>(dst_el)? };
+                    // Only PSEUDO_BFLOAT16_CONFIG is supported in cudnn, there is no "true bfloat16"
+                    // version.
+                    // https://docs.nvidia.com/deeplearning/cudnn/latest/api/cudnn-cnn-library.html#id88
+                    crate::cudnn::launch_conv1d::<bf16, f32>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::BF16(out)
+                }
+                (S::F16(inp), S::F16(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<f16>(dst_el)? };
+                    crate::cudnn::launch_conv1d::<f16, f16>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::F16(out)
+                }
+                (S::F32(inp), S::F32(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<f32>(dst_el)? };
+                    crate::cudnn::launch_conv1d::<f32, f32>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::F32(out)
+                }
+                (S::F64(inp), S::F64(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<f64>(dst_el)? };
+                    crate::cudnn::launch_conv1d::<f64, f64>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::F64(out)
+                }
+                (S::U32(_), S::U32(_)) => {
+                    Err(CudaError::InternalError("conv1d does not support u32"))?
+                }
+                (S::I16(_), S::I16(_)) => {
+                    Err(CudaError::InternalError("conv1d does not support i16"))?
+                }
+                (S::I32(_), S::I32(_)) => {
+                    Err(CudaError::InternalError("conv1d does not support i32"))?
+                }
+                (S::I64(_), S::I64(_)) => {
+                    Err(CudaError::InternalError("conv1d does not support i64"))?
+                }
+                (S::F8E4M3(_), S::F8E4M3(_)) => {
+                    Err(CudaError::InternalError("conv1d does not support f8e4m3"))?
+                }
+                _ => Err(CudaError::InternalError("dtype mismatch in conv1d"))?,
+            };
+            Ok(slice)
+        })() {
+            Ok(slice) => slice,
+            Err(err) => match cudnn_conv_fallback(&err) {
+                Some(fallback) => {
+                    if fallback == CudnnConvFallback::ExecutionFailed
+                        && !crate::cudnn::disable_convolution_after_execution_failure(&device)
+                    {
+                        return Err(err);
+                    }
+                    self.conv1d_cuda(inp_l, kernel, kernel_l, params)?.slice
+                }
+                None => return Err(err),
+            },
         };
         Ok(Self { slice, device })
     }
@@ -2016,52 +2267,7 @@ impl BackendStorage for CudaStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConv2D,
     ) -> Result<Self> {
-        const USE_IM2COL_CONV2D: bool = true;
-
-        let device = self.device().clone();
-        if !USE_IM2COL_CONV2D {
-            let slice = Conv2D(params).map(&self.slice, l, &kernel.slice, kernel_l, &device)?;
-            return Ok(Self { slice, device });
-        }
-
-        let col = Im2Col {
-            h_k: params.k_h,
-            w_k: params.k_w,
-            stride: params.stride,
-            dilation: params.dilation,
-            padding: params.padding,
-        }
-        .map(&self.slice, &device, l)?;
-        let col = Self { slice: col, device };
-        let h_out = params.out_h();
-        let w_out = params.out_w();
-        let b = params.b_size;
-        let n = params.c_out;
-        let k = params.k_h * params.k_w * params.c_in;
-        let m = h_out * w_out;
-        let col_l = Layout::contiguous((b * m, k));
-        let res = if kernel_l.is_contiguous() {
-            let kernel_l =
-                Layout::contiguous_with_offset((n, k), kernel_l.start_offset()).transpose(0, 1)?;
-            col.matmul(kernel, (1, b * m, n, k), &col_l, &kernel_l)?
-        } else {
-            // Make the kernel contiguous if not already the case. copy_strided_src writes the
-            // materialized kernel starting at offset 0, so the matmul layout must use offset 0,
-            // not the original (strided) kernel's start offset.
-            let mut kernel_c = unsafe {
-                self.device()
-                    .alloc_uninit(kernel_l.shape(), kernel.dtype())?
-            };
-            kernel.copy_strided_src(&mut kernel_c, 0, kernel_l)?;
-            let kernel_l = Layout::contiguous_with_offset((n, k), 0).transpose(0, 1)?;
-            col.matmul(&kernel_c, (1, b * m, n, k), &col_l, &kernel_l)?
-        };
-        let res_l = Layout::contiguous((b, h_out, w_out, n))
-            .transpose(1, 2)?
-            .transpose(1, 3)?;
-        let mut res_t = unsafe { self.device().alloc_uninit(res_l.shape(), res.dtype())? };
-        res.copy_strided_src(&mut res_t, 0, &res_l)?;
-        Ok(res_t)
+        self.conv2d_cuda(l, kernel, kernel_l, params)
     }
 
     #[cfg(feature = "cudnn")]
@@ -2072,65 +2278,96 @@ impl BackendStorage for CudaStorage {
         kernel_l: &Layout,
         params: &crate::conv::ParamsConv2D,
     ) -> Result<Self> {
-        let device = self.device().clone();
         if !kernel_l.is_contiguous() {
-            let slice = Conv2D(params).map(&self.slice, inp_l, &kernel.slice, kernel_l, &device)?;
-            return Ok(Self { slice, device });
+            return self.conv2d_cuda(inp_l, kernel, kernel_l, params);
+        }
+        let device = self.device().clone();
+        if crate::cudnn::convolution_is_disabled(device.id()) {
+            return self.conv2d_cuda(inp_l, kernel, kernel_l, params);
         }
         let (out_w, out_h) = (params.out_w(), params.out_h());
         let dst_el = params.c_out * out_w * out_h * params.b_size;
-        let slice = match (&self.slice, &kernel.slice) {
-            (S::U8(inp), S::U8(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<u8>(dst_el)? };
-                crate::cudnn::launch_conv2d::<u8, u8>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::U8(out)
-            }
-            (S::BF16(inp), S::BF16(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<bf16>(dst_el)? };
-                // Only PSEUDO_BFLOAT16_CONFIG is supported in cudnn, there is no "true bfloat16"
-                // version.
-                // https://docs.nvidia.com/deeplearning/cudnn/latest/api/cudnn-cnn-library.html#id88
-                crate::cudnn::launch_conv2d::<bf16, f32>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::BF16(out)
-            }
-            (S::F16(inp), S::F16(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<f16>(dst_el)? };
-                crate::cudnn::launch_conv2d::<f16, f16>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::F16(out)
-            }
-            (S::F32(inp), S::F32(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<f32>(dst_el)? };
-                crate::cudnn::launch_conv2d::<f32, f32>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::F32(out)
-            }
-            (S::F64(inp), S::F64(k)) => {
-                let inp = &inp.slice(inp_l.start_offset()..);
-                let k = &k.slice(kernel_l.start_offset()..);
-                let mut out = unsafe { device.alloc::<f64>(dst_el)? };
-                crate::cudnn::launch_conv2d::<f64, f64>(inp, inp_l, k, &mut out, params, &device)
-                    .map_err(crate::Error::wrap)?;
-                S::F64(out)
-            }
-            (S::U32(_), S::U32(_)) => Err(CudaError::InternalError("conv2d does not support u32"))?,
-            (S::I16(_), S::I16(_)) => Err(CudaError::InternalError("conv2d does not support i16"))?,
-            (S::I32(_), S::I32(_)) => Err(CudaError::InternalError("conv2d does not support i32"))?,
-            (S::I64(_), S::I64(_)) => Err(CudaError::InternalError("conv2d does not support i64"))?,
-            (S::F8E4M3(_), S::F8E4M3(_)) => {
-                Err(CudaError::InternalError("conv2d does not support f8e4m3"))?
-            }
-            _ => Err(CudaError::InternalError("dtype mismatch in conv2d"))?,
+        let slice = match (|| -> Result<S> {
+            let slice = match (&self.slice, &kernel.slice) {
+                (S::U8(inp), S::U8(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<u8>(dst_el)? };
+                    crate::cudnn::launch_conv2d::<u8, u8>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::U8(out)
+                }
+                (S::BF16(inp), S::BF16(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<bf16>(dst_el)? };
+                    // Only PSEUDO_BFLOAT16_CONFIG is supported in cudnn, there is no "true bfloat16"
+                    // version.
+                    // https://docs.nvidia.com/deeplearning/cudnn/latest/api/cudnn-cnn-library.html#id88
+                    crate::cudnn::launch_conv2d::<bf16, f32>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::BF16(out)
+                }
+                (S::F16(inp), S::F16(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<f16>(dst_el)? };
+                    crate::cudnn::launch_conv2d::<f16, f16>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::F16(out)
+                }
+                (S::F32(inp), S::F32(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<f32>(dst_el)? };
+                    crate::cudnn::launch_conv2d::<f32, f32>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::F32(out)
+                }
+                (S::F64(inp), S::F64(k)) => {
+                    let inp = &inp.slice(inp_l.start_offset()..);
+                    let k = &k.slice(kernel_l.start_offset()..);
+                    let mut out = unsafe { device.alloc::<f64>(dst_el)? };
+                    crate::cudnn::launch_conv2d::<f64, f64>(
+                        inp, inp_l, k, &mut out, params, &device,
+                    )?;
+                    S::F64(out)
+                }
+                (S::U32(_), S::U32(_)) => {
+                    Err(CudaError::InternalError("conv2d does not support u32"))?
+                }
+                (S::I16(_), S::I16(_)) => {
+                    Err(CudaError::InternalError("conv2d does not support i16"))?
+                }
+                (S::I32(_), S::I32(_)) => {
+                    Err(CudaError::InternalError("conv2d does not support i32"))?
+                }
+                (S::I64(_), S::I64(_)) => {
+                    Err(CudaError::InternalError("conv2d does not support i64"))?
+                }
+                (S::F8E4M3(_), S::F8E4M3(_)) => {
+                    Err(CudaError::InternalError("conv2d does not support f8e4m3"))?
+                }
+                _ => Err(CudaError::InternalError("dtype mismatch in conv2d"))?,
+            };
+            Ok(slice)
+        })() {
+            Ok(slice) => slice,
+            Err(err) => match cudnn_conv_fallback(&err) {
+                Some(fallback) => {
+                    if fallback == CudnnConvFallback::ExecutionFailed
+                        && !crate::cudnn::disable_convolution_after_execution_failure(&device)
+                    {
+                        return Err(err);
+                    }
+                    self.conv2d_cuda(inp_l, kernel, kernel_l, params)?.slice
+                }
+                None => return Err(err),
+            },
         };
         Ok(Self { slice, device })
     }
@@ -2264,6 +2501,30 @@ impl BackendStorage for CudaStorage {
     ) -> Result<Self> {
         let elem_count = b * m * n;
         let dev = &self.device;
+        #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
+        if matches!(
+            (&self.slice, &rhs.slice),
+            (CudaStorageSlice::BF16(_), CudaStorageSlice::BF16(_))
+        ) && dev.bf16_matmul_route() == bf16_recipe::Bf16MatmulRoute::WidenF32
+        {
+            // The admitted BF16 recipe requires widening before SGEMM. BF16 -> F32
+            // is exact and preserves BF16's exponent range (unlike FP16).
+            // to_dtype materializes the logical layout, including offsets,
+            // transposes and broadcast strides, into a contiguous buffer.
+            let lhs_f32 = self.to_dtype(lhs_l, DType::F32)?;
+            let rhs_f32 = rhs.to_dtype(rhs_l, DType::F32)?;
+            let lhs_layout = Layout::contiguous(lhs_l.shape());
+            let rhs_layout = Layout::contiguous(rhs_l.shape());
+            let cfg = gemm_config(1f32, 0f32, (b, m, n, k), &lhs_layout, &rhs_layout)?;
+            let lhs = lhs_f32.as_cuda_slice::<f32>()?.slice(..);
+            let rhs = rhs_f32.as_cuda_slice::<f32>()?.slice(..);
+            let mut output = unsafe { dev.alloc::<f32>(elem_count)? };
+            // The BF16 fallback always accumulates in F32, independently of
+            // the global reduced-precision setting for ordinary F32 GEMMs.
+            unsafe { dev.blas.gemm_strided_batched(cfg, &rhs, &lhs, &mut output) }.w()?;
+            let output = Self::wrap_cuda_slice(output, dev.clone());
+            return output.to_dtype(&Layout::contiguous((b, m, n)), DType::BF16);
+        }
         let slice = match (&self.slice, &rhs.slice) {
             (CudaStorageSlice::BF16(lhs), CudaStorageSlice::BF16(rhs)) => {
                 let lhs = &lhs.slice(lhs_l.start_offset()..);
@@ -2356,6 +2617,7 @@ impl BackendStorage for CudaStorage {
         builder.arg(&dst_s);
         // SAFETY: ffi.
         unsafe { builder.launch(cfg) }.w()?;
+        func.record_submission();
         Ok(())
     }
 
@@ -2384,6 +2646,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::F16(src), CudaStorageSlice::F16(dst)) => {
@@ -2400,6 +2663,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::F32(src), CudaStorageSlice::F32(dst)) => {
@@ -2416,6 +2680,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::U8(src), CudaStorageSlice::U8(dst)) => {
@@ -2432,6 +2697,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::U32(src), CudaStorageSlice::U32(dst)) => {
@@ -2448,6 +2714,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::I16(src), CudaStorageSlice::I16(dst)) => {
@@ -2464,6 +2731,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::I32(src), CudaStorageSlice::I32(dst)) => {
@@ -2480,6 +2748,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::I64(src), CudaStorageSlice::I64(dst)) => {
@@ -2496,6 +2765,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::F64(src), CudaStorageSlice::F64(dst)) => {
@@ -2512,6 +2782,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             (CudaStorageSlice::F8E4M3(src), CudaStorageSlice::F8E4M3(dst)) => {
@@ -2519,7 +2790,7 @@ impl BackendStorage for CudaStorage {
                 if src_l.is_contiguous() {
                     dev.memcpy_dtod(&src, &mut dst)?
                 } else {
-                    let func = dev.get_or_load_func("ucopy_f8e4m3", &kernels::UNARY)?;
+                    let func = dev.get_or_load_func("ucopy_f8_e4m3", &kernels::UNARY)?;
                     let mut builder = func.builder();
                     barg!(builder, el_count);
                     barg!(builder, dims.len());
@@ -2528,6 +2799,7 @@ impl BackendStorage for CudaStorage {
                     builder.arg(&mut dst);
                     // SAFETY: ffi.
                     unsafe { builder.launch(cfg) }.w()?;
+                    func.record_submission();
                 }
             }
             _ => Err(CudaError::InternalError(

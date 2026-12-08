@@ -22,7 +22,7 @@ fn test_matmul(
     dtype: GgmlDType,
 ) -> Result<()> {
     if (device.is_cuda() || device.is_metal())
-        && (dtype == GgmlDType::Q8_1 || dtype == GgmlDType::Q8K)
+        && (dtype == GgmlDType::Q8_1 || dtype == GgmlDType::Q8K || dtype == GgmlDType::Mxfp4)
     {
         return Ok(());
     }
@@ -45,8 +45,17 @@ fn test_matmul(
         .sum_all()?
         .to_scalar()?;
     let error = error / (b * m * n) as f32;
+    // MXFP4's E2M1 mantissa is coarser than every other format here (2-bit
+    // mantissa, shared per-block exponent), so its quantization error is
+    // substantially larger. The bound is still tight enough to catch
+    // implementation bugs (wrong kvalues, nibble order, or exponent math).
+    let max_error = if dtype == GgmlDType::Mxfp4 {
+        0.15
+    } else {
+        0.02
+    };
     assert!(
-        error <= 0.02,
+        error <= max_error,
         "Error {error} is too big. \nExpected:\n {mm} \nFound:\n {res}\n for {dtype:?}"
     );
 
@@ -315,6 +324,7 @@ fn quantized_embedding_cpu() -> Result<()> {
         GgmlDType::Q5K,
         GgmlDType::Q6K,
         GgmlDType::Q8K,
+        GgmlDType::Mxfp4,
     ] {
         run_quantized_embedding(&device, dtype, 1e-6)?;
     }
@@ -1117,6 +1127,10 @@ fn ggml_reference_matmul_error(dtype: GgmlDType) -> Result<f32> {
 
         // Not from the ggml repo.
         GgmlDType::Q8K => 0.00065,
+        // Not from the ggml repo (MXFP4 is absent from llama.cpp
+        // test-quantize-fns at the time of writing). Value measured with the
+        // ggml_matmul_error_test harness on x86_64.
+        GgmlDType::Mxfp4 => 0.032,
     };
     Ok(err)
 }
@@ -1381,6 +1395,15 @@ quantized_matmul!(
     quantized_matmul_q8k_cuda,
     quantized_matmul_q8k_metal,
     GgmlDType::Q8K
+);
+
+// Not implemented on cuda/metal.
+quantized_matmul!(
+    quantized_matmul_mxfp4_bis,
+    quantized_matmul_mxfp4_cpu,
+    quantized_matmul_mxfp4_cuda,
+    quantized_matmul_mxfp4_metal,
+    GgmlDType::Mxfp4
 );
 
 #[test]
@@ -1766,6 +1789,50 @@ fn bench_qmatmul_prefill_cpu() -> Result<()> {
                 secs * 1e3,
                 m as f64 / secs
             );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cuda-dkr-catalog")]
+#[test]
+fn dkr_routed_mmvq_cuda_batch_and_dtype() -> Result<()> {
+    let gpu=Device::new_cuda(0)?;
+    let (n,k)=(64usize,256usize);
+    let weights=Tensor::from_vec(vec![0.5f32;n*k],(n,k),&gpu)?;
+    let q=quantized::QTensor::quantize(&weights,GgmlDType::Q8_0)?;
+    let mm=quantized::QMatMul::from_qtensor(q)?;
+    for dtype in [DType::F16,DType::BF16,DType::F32] {
+        for batch in 1..=8 {
+            let x=Tensor::from_vec(vec![0.25f32;batch*k],(batch,k),&gpu)?.to_dtype(dtype)?;
+            let y=mm.forward(&x)?;
+            assert_eq!(y.dtype(),dtype);
+            assert_eq!(y.dims(),&[batch,n]);
+            let values=y.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            assert!(values.iter().all(|&v|(v-32.).abs()<0.25),"MMVQ {dtype:?} batch={batch}");
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+#[test]
+#[ignore = "requires a selected native DKR catalogue"]
+fn dkr_catalog_mmq_cuda_batch_and_dtype() -> Result<()> {
+    let gpu=Device::new_cuda(0)?;
+    assert!(gpu.as_cuda_device()?.dkr_moe_enabled(),"select native catalogue for MMQ qualification");
+    let (n,k)=(64usize,256usize);
+    let weights=Tensor::from_vec(vec![0.5f32;n*k],(n,k),&gpu)?;
+    let q=quantized::QTensor::quantize(&weights,GgmlDType::Q8_0)?;
+    let mm=quantized::QMatMul::from_qtensor(q)?;
+    for dtype in [DType::F16,DType::BF16,DType::F32] {
+        for batch in [9usize,17] {
+            let x=Tensor::from_vec(vec![0.25f32;batch*k],(batch,k),&gpu)?.to_dtype(dtype)?;
+            let y=mm.forward(&x)?;
+            assert_eq!(y.dtype(),dtype);
+            assert_eq!(y.dims(),&[batch,n]);
+            let values=y.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+            assert!(values.iter().all(|&v|(v-32.).abs()<0.25),"MMQ {dtype:?} batch={batch}");
         }
     }
     Ok(())

@@ -1,9 +1,14 @@
 // Adapted from https://github.com/guoqingbao/attention.rs/blob/main/src/moe.rs
 #[cfg(feature = "cutile")]
 pub mod cutile;
+#[cfg(feature = "cuda-dkr-catalog")]
+mod dkr_moe;
 
-#[cfg(feature = "cuda")]
-use candle::cuda_backend::kernels::ffi;
+#[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+use candle::cuda_backend::kernels::{
+    ffi,
+    moe_selection::{compiled_moe_backend, MoeBackend},
+};
 #[allow(unused_imports)]
 use candle::quantized::{self, QTensor};
 use candle::{Result, Tensor};
@@ -18,10 +23,14 @@ pub fn moe_gemm(
     topk: usize,
     is_prefill: bool,
 ) -> Result<Tensor> {
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use candle::cuda_backend::cudarc::driver::DevicePtr;
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use candle::DType;
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use half::{bf16, f16};
 
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     fn cuda_fwd<
         T: candle::cuda_backend::CudaDType + candle::cuda_backend::cudarc::driver::DeviceRepr,
     >(
@@ -96,25 +105,57 @@ pub fn moe_gemm(
         let stream = dev.cuda_stream().cu_stream() as i64;
         use core::ffi::c_void;
 
+        #[cfg(feature = "cuda-dkr-catalog")]
+        candle::cuda_backend::dkr_telemetry::handle("candle.native.ptx.v1","moe_simt_f16","static_ffi","",0).record(candle::cuda_backend::dkr_telemetry::Event::FallbackSelected);
+        let backend = compiled_moe_backend(data_type).ok_or_else(|| {
+            candle::Error::Msg(format!(
+                "no unquantized CUDA MoE backend for dtype id {data_type}"
+            ))
+        })?;
+
         unsafe {
-            ffi::moe_gemm_wmma(
-                input.device_ptr(input.stream()).0 as *const c_void, // [size_m, size_k]
-                weights.device_ptr(weights.stream()).0 as *const c_void, // [num_experts, size_n, size_k]
-                sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
-                experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
-                topk_weights_ptr,
-                output.device_ptr(output.stream()).0 as *mut c_void, // [size_m, size_n]
-                expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32, // pre-allocated buffer [num_experts]
-                expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32, // pre-allocated buffer [num_experts + 1]
-                num_experts as i32,
-                topk as i32,
-                size_m as i32,
-                size_n as i32,
-                size_k as i32,
-                data_type as i32, // 0=float16, 1=bf16 (for input/output)
-                is_prefill,
-                stream,
-            );
+            match backend {
+                MoeBackend::SimtF16 => {
+                    let status = ffi::moe_gemm_simt_f16(
+                    input.device_ptr(input.stream()).0 as *const c_void,
+                    weights.device_ptr(weights.stream()).0 as *const c_void,
+                    sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
+                    experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
+                    topk_weights_ptr,
+                    output.device_ptr(output.stream()).0 as *mut c_void,
+                    expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32,
+                    expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32,
+                    num_experts as i32,
+                    topk as i32,
+                    size_m as i32,
+                    size_n as i32,
+                    size_k as i32,
+                    is_prefill,
+                    stream,
+                    );
+                    if status != 0 {
+                        candle::bail!("legacy SIMT MoE CUDA submission failed (cudaError_t={status})");
+                    }
+                }
+                MoeBackend::Wmma => ffi::moe_gemm_wmma(
+                    input.device_ptr(input.stream()).0 as *const c_void,
+                    weights.device_ptr(weights.stream()).0 as *const c_void,
+                    sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
+                    experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
+                    topk_weights_ptr,
+                    output.device_ptr(output.stream()).0 as *mut c_void,
+                    expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32,
+                    expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32,
+                    num_experts as i32,
+                    topk as i32,
+                    size_m as i32,
+                    size_n as i32,
+                    size_k as i32,
+                    data_type,
+                    is_prefill,
+                    stream,
+                ),
+            }
         }
 
         use candle::op::BackpropOp;
@@ -129,27 +170,39 @@ pub fn moe_gemm(
         Ok(output)
     }
 
-    match input.dtype() {
-        DType::F16 => cuda_fwd::<f16>(
-            input,
-            weights,
-            topk_weights,
-            sorted_token_ids,
-            experts_ids,
-            topk,
-            is_prefill,
-        ),
-        DType::BF16 => cuda_fwd::<bf16>(
-            input,
-            weights,
-            topk_weights,
-            sorted_token_ids,
-            experts_ids,
-            topk,
-            is_prefill,
-        ),
-        _ => {
-            candle::bail!("moe_gemm only accepts f16/bf16 inputs")
+    #[cfg(feature = "cuda-dkr-catalog")]
+    if input.device().as_cuda_device()?.dkr_moe_admit(false,input.dtype())? {
+        return dkr_moe::simt(input, weights, topk_weights, sorted_token_ids, experts_ids, topk);
+    }
+    #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+    {
+        let _ = is_prefill;
+        candle::bail!("native MoE provider unavailable; static FFI disabled");
+    }
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    {
+        match input.dtype() {
+            DType::F16 => cuda_fwd::<f16>(
+                input,
+                weights,
+                topk_weights,
+                sorted_token_ids,
+                experts_ids,
+                topk,
+                is_prefill,
+            ),
+            DType::BF16 => cuda_fwd::<bf16>(
+                input,
+                weights,
+                topk_weights,
+                sorted_token_ids,
+                experts_ids,
+                topk,
+                is_prefill,
+            ),
+            _ => {
+                candle::bail!("moe_gemm only accepts f16/bf16 inputs")
+            }
         }
     }
 }
@@ -179,12 +232,17 @@ pub fn moe_gemm_gguf(
     is_prefill: bool,
     dtype: candle::DType,
 ) -> Result<Tensor> {
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use candle::cuda_backend::cudarc::driver::DevicePtr;
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use candle::quantized::GgmlDType;
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use candle::DType;
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     use half::{bf16, f16};
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     fn cuda_fwd(
         input: &Tensor,
         weights: &QTensor,
@@ -254,8 +312,10 @@ pub fn moe_gemm_gguf(
         use core::ffi::c_void;
 
         assert!(size_k % 8 == 0, "size_k must divisible by 8");
+        #[cfg(feature = "cuda-dkr-catalog")]
+        candle::cuda_backend::dkr_telemetry::handle("candle.native.ptx.v1","moe_gguf","static_ffi","",0).record(candle::cuda_backend::dkr_telemetry::Event::FallbackSelected);
         unsafe {
-            if is_prefill {
+            if is_prefill && matches!(compiled_moe_backend(if dtype == DType::BF16 { 1 } else { 0 }), Some(MoeBackend::Wmma)) {
                 let input = input.to_dtype(dtype)?;
                 let (input, _) = input.storage_and_layout();
                 let (input_ptr, input_dtype) = match &*input {
@@ -270,7 +330,7 @@ pub fn moe_gemm_gguf(
                     }
                     _ => candle::bail!("input must be a cuda tensor"),
                 };
-                ffi::moe_gemm_gguf_prefill(
+                if !ffi::moe_gemm_gguf_prefill(
                     input_ptr,  // [size_m or size_m/topk, size_k]
                     weight_ptr, // [num_experts, size_n, size_k]
                     sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
@@ -285,7 +345,7 @@ pub fn moe_gemm_gguf(
                     input_dtype,
                     gguf_dtype as i32, // Q8_0: 0, Q4K: 1, Q2K: 2, Q3k: 3,  Q5K: 4, Q6K: 5 (for weight)
                     stream,
-                );
+                ) { candle::bail!("WMMA GGUF prefill unavailable in this build"); }
             } else {
                 let (input, _) = input.storage_and_layout();
                 let input = match &*input {
@@ -322,19 +382,32 @@ pub fn moe_gemm_gguf(
         Ok(output)
     }
 
-    match input.dtype() {
-        DType::F32 => cuda_fwd(
-            input,
-            weights,
-            topk_weights,
-            sorted_token_ids,
-            experts_ids,
-            topk,
-            is_prefill,
-            dtype,
-        ),
-        _ => {
-            candle::bail!("moe_gemm_gguf only accepts f32 inputs")
+    #[cfg(feature = "cuda-dkr-catalog")]
+    if input.device().as_cuda_device()?.dkr_moe_admit(true,input.dtype())? {
+        return dkr_moe::gguf(input, weights, topk_weights, sorted_token_ids, experts_ids, topk);
+    }
+    #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+    {
+        let _ = is_prefill;
+        let _ = dtype;
+        candle::bail!("native MoE provider unavailable; static FFI disabled");
+    }
+    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    {
+        match input.dtype() {
+            DType::F32 => cuda_fwd(
+                input,
+                weights,
+                topk_weights,
+                sorted_token_ids,
+                experts_ids,
+                topk,
+                is_prefill,
+                dtype,
+            ),
+            _ => {
+                candle::bail!("moe_gemm_gguf only accepts f32 inputs")
+            }
         }
     }
 }
