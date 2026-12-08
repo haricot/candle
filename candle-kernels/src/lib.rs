@@ -113,7 +113,7 @@ mod moe_wmma_ptx {
     include!(concat!(env!("OUT_DIR"), "/moe_wmma_ptx.rs"));
 }
 
-/// Dense WMMA decode PTX for the traditional producer, never built on Pascal.
+/// Dense WMMA PTX for the traditional producer, never built on Pascal.
 pub const MOE_WMMA: Module = Module {
     index: module_index(Id::MoeWmma),
     #[cfg(candle_moe_wmma)]
@@ -166,19 +166,24 @@ mod tests {
 
     #[cfg(candle_moe_wmma)]
     #[test]
-    fn moe_wmma_decode_ptx_entry_widths_and_target() {
+    fn moe_dense_wmma_ptx_entry_widths_and_target() {
         let ptx = MOE_WMMA.ptx();
         let launch = [64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32];
         assert_eq!(widths(ptx, "candle_wmma_decode_count"), [64, 64, 32, 32]);
         assert_eq!(widths(ptx, "candle_wmma_decode_scan"), [64, 64, 32]);
+        assert_eq!(widths(ptx, "candle_wmma_scan_tiles"), [64, 64, 64, 32]);
+        assert_eq!(widths(ptx, "candle_wmma_add_tiles"), [64, 64, 32]);
         assert_eq!(widths(ptx, "candle_wmma_decode_f16"), launch);
+        assert_eq!(widths(ptx, "candle_wmma_prefill_f16"), launch);
         let cc: u32 = env!("CANDLE_CUDA_COMPUTE_CAP").parse().unwrap();
         assert_eq!(ptx.lines().filter(|line| line.starts_with(".target ")).count(), 1);
         assert!(ptx.contains(&format!(".target sm_{cc}")));
         if cc >= 80 {
             assert_eq!(widths(ptx, "candle_wmma_decode_bf16"), launch);
+            assert_eq!(widths(ptx, "candle_wmma_prefill_bf16"), launch);
         } else {
             assert!(!ptx.contains(".entry candle_wmma_decode_bf16("));
+            assert!(!ptx.contains(".entry candle_wmma_prefill_bf16("));
         }
     }
 

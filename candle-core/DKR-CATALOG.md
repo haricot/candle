@@ -65,17 +65,31 @@ test also checks offset views, inactive routes, expert bins and padding:
 cargo test -p candle-nn --features cutile --lib alignment_ptx_routes_offset_views_and_preserves_padding -- --ignored
 ```
 
-### Dense WMMA decode pilot
+### U2 dense WMMA cutover
 
-On an SM70+ traditional CUDA build, `CANDLE_MOE_WMMA_DECODE=ptx`
-opts into the driver-loaded dense WMMA decode path (BF16 requires SM80+).
-It retains the 8×32 decode tile and the existing light prefix scan. The default,
-WMMA prefill, GGUF, Pascal/SIMT and the frozen embedded SM61 catalogue do not
-switch. The pilot has not replaced the static host path as the default.
+One temporary control applies to both dense phases:
+`CANDLE_MOE_DENSE_WMMA=ptx` opts into driver-loaded dense prefill and decode.
+It replaces the earlier decode-only switch. The dense kernels retain their
+16×16 prefill / 8×32 decode tiles. The driver path uses the light integer scan
+for up to 1,024 experts and hierarchical tiled offsets for larger prefill
+inventories. GGUF, Pascal/SIMT and the frozen SM61 catalogue do not use this
+switch. The conventional dense launcher remains the test control, not a second
+supported destination for U2.
 
-For a physical comparison on supported hardware, leave the opt-in variable
-**unset** and run the paired static/PTX regression:
+**Promotion gate.** With the pilot switch unset, run the tests below on SM70
+(FP16) and SM80+ (FP16 and BF16), using a build for the respective architecture.
+The dense outputs and GPU prefix offsets must match their oracles exactly.
+On an idle device, check the per-shape PTX/legacy p95 ratio (budget: **≤1.10**)
+for both phases. Repeat the timing on stable clocks if it is noisy. Keep the
+GPU/toolkit, build revision and per-shape results with the promotion commit.
 
 ```sh
-cargo test -p candle-nn --features cuda --lib wmma_dense_decode_matches_legacy -- --ignored
+cargo test -p candle-nn --features cuda --lib wmma_dense_ -- --ignored --nocapture --test-threads=1
 ```
+
+**When the gate passes:** switch dense WMMA to the driver path and remove
+`CANDLE_MOE_DENSE_WMMA`, the static dense `moe_gemm_wmma` call/export and its
+Pascal compatibility stub in the **same change**. Preserve the independent
+SIMT fallback for Pascal. If the gate fails, fix the regression before
+promotion; do not make silent fallback part of the driver path. GGUF WMMA
+prefill is a separate migration and must not keep the dense switch alive.

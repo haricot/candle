@@ -113,7 +113,7 @@ fn main() -> Result<()> {
             .arg("--expt-relaxed-constexpr")
             .arg("-std=c++17")
             .arg("-O3")
-            .arg("-DCANDLE_WMMA_DECODE_PTX");
+            .arg("-DCANDLE_DENSE_WMMA_PTX");
         if compute_cap < 80 {
             wmma = wmma.arg("-DNO_BF16_KERNEL");
         }

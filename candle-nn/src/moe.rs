@@ -5,6 +5,9 @@ pub mod cutile;
 mod dkr_moe;
 #[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
 mod wmma_ptx;
+#[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+const DENSE_WMMA_PILOT: &str = "CANDLE_MOE_DENSE_WMMA";
+
 
 #[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
 use candle::cuda_backend::kernels::{
@@ -183,18 +186,18 @@ pub fn moe_gemm(
     }
     #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     {
-        // Keep the legacy prefill/GGUF paths and the default decode as
-        // controls until the optional PTX decode passes physical parity.
-        if !is_prefill && std::env::var_os("CANDLE_MOE_WMMA_DECODE").as_deref()
-            == Some(std::ffi::OsStr::new("ptx"))
+        // U2 promotion gate: once the physical parity/performance matrix in
+        // DKR-CATALOG.md passes, remove this switch and the dense legacy
+        // launcher together. Neither GGUF nor Pascal dispatch uses the pilot.
+        if std::env::var_os(DENSE_WMMA_PILOT).as_deref() == Some(std::ffi::OsStr::new("ptx"))
         {
             match input.dtype() {
                 DType::F16 if compiled_moe_backend(0) == Some(MoeBackend::Wmma) =>
-                    return wmma_ptx::decode::<f16>(
-                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk),
+                    return wmma_ptx::launch::<f16>(
+                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk, is_prefill),
                 DType::BF16 if compiled_moe_backend(1) == Some(MoeBackend::Wmma) =>
-                    return wmma_ptx::decode::<bf16>(
-                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk),
+                    return wmma_ptx::launch::<bf16>(
+                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk, is_prefill),
                 _ => {} // Pascal/SIMT and unsupported dtypes keep their current route.
             }
         }

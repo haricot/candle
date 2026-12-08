@@ -1,7 +1,7 @@
 #undef __CUDA_FP8_TYPES_EXIST__
 #include <cuda.h>
 #include <cuda_runtime.h>
-#ifndef CANDLE_WMMA_DECODE_PTX
+#ifndef CANDLE_DENSE_WMMA_PTX
 #include <thrust/device_ptr.h>
 #include <thrust/scan.h>
 #include <thrust/execution_policy.h>
@@ -79,11 +79,11 @@ static void calculate_expert_offsets(
 }
 
 
-#endif // !CANDLE_WMMA_DECODE_PTX
+#endif // !CANDLE_DENSE_WMMA_PTX
 
 // This performs an EXCLUSIVE scan: [c0, c1] -> [0, c0, c0+c1]
 // Assumptions: num_experts <= 1024 (fits in one block)
-#ifdef CANDLE_WMMA_DECODE_PTX
+#ifdef CANDLE_DENSE_WMMA_PTX
 extern "C" __global__ void candle_wmma_decode_scan(
 #else
 static __global__ void expert_prefix_sum_kernel(
@@ -132,7 +132,7 @@ static __global__ void expert_prefix_sum_kernel(
     }
 }
 
-#ifndef CANDLE_WMMA_DECODE_PTX
+#ifndef CANDLE_DENSE_WMMA_PTX
 static void calculate_expert_offsets_light(
     const int32_t* d_expert_ids,
     int size_m,
@@ -170,7 +170,7 @@ static void calculate_expert_offsets_light(
     );
 }
 
-#endif // !CANDLE_WMMA_DECODE_PTX
+#endif // !CANDLE_DENSE_WMMA_PTX
 
 namespace vllm_rs {
 

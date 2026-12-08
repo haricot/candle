@@ -23,6 +23,9 @@
 #include <cassert>
 #include <cstring>
 #include "moe_utils.cuh"
+#ifdef CANDLE_DENSE_WMMA_PTX
+#include <cub/block/block_scan.cuh>
+#endif
 using namespace nvcuda::wmma;
 
 namespace vllm_rs {
@@ -63,7 +66,7 @@ constexpr int K_BLK = WMMA_K;           // 16
  *  @param size_k           Input hidden dimension
 */
 template<typename T, int WMMA_M, int WMMA_N, int WARPS_N>
-#ifdef CANDLE_WMMA_DECODE_PTX
+#ifdef CANDLE_DENSE_WMMA_PTX
 __device__ __forceinline__ void moe_gemm_grouped_kernel(
 #else
 __global__ void moe_gemm_grouped_kernel(
@@ -160,7 +163,7 @@ __global__ void moe_gemm_grouped_kernel(
                 if (m_seg < num_rows_in_segment && k_global < size_k) {
                     int token_pair_index = segment_start + m_seg; 
                     int token_index = sorted_token_ids[token_pair_index];
-#ifdef CANDLE_WMMA_DECODE_PTX
+#ifdef CANDLE_DENSE_WMMA_PTX
                     if (token_index < 0 || token_index >= size_m) {
                         *reinterpret_cast<VecT*>(&A_sh[m_local * K_BLK + k_local]) = zero_vec;
                         continue;
@@ -216,7 +219,7 @@ __global__ void moe_gemm_grouped_kernel(
                 int token_pair_index = segment_start + m_seg;
                 if (token_pair_index < size_m) {
                     int token_index = sorted_token_ids[token_pair_index];
-#ifdef CANDLE_WMMA_DECODE_PTX
+#ifdef CANDLE_DENSE_WMMA_PTX
                     if (token_index < 0 || token_index >= size_m) continue;
 #endif
                     float val = C_sh[m_local_c * N_BLK + n_local_c]; 
@@ -232,7 +235,7 @@ __global__ void moe_gemm_grouped_kernel(
 
 }
 
-#ifdef CANDLE_WMMA_DECODE_PTX
+#ifdef CANDLE_DENSE_WMMA_PTX
 // Count only valid expert IDs; the same light prefix-sum kernel provides
 // offsets. The Rust launcher bounds the expert count and owns the scratch.
 extern "C" __global__ void candle_wmma_decode_count(
@@ -246,19 +249,45 @@ extern "C" __global__ void candle_wmma_decode_count(
     }
 }
 
-#define CANDLE_WMMA_DECODE_ENTRY(NAME, T) \
+// A tiled prefix for the unbounded legacy prefill expert dimension. Each
+// tile produces inclusive local offsets and an independent total. The
+// launcher recursively scans totals before applying the tile base.
+constexpr int DKR_SCAN_TILE = 256;
+extern "C" __global__ void candle_wmma_scan_tiles(
+    const int32_t* counts, int32_t* offsets, int32_t* totals, int n
+) {
+    using Scan = cub::BlockScan<int32_t, DKR_SCAN_TILE>;
+    __shared__ typename Scan::TempStorage scratch;
+    const uint32_t i = blockIdx.x * DKR_SCAN_TILE + threadIdx.x;
+    const int32_t value = i < static_cast<uint32_t>(n) ? counts[i] : 0;
+    int32_t local, total;
+    Scan(scratch).InclusiveSum(value, local, total);
+    if (i < static_cast<uint32_t>(n)) offsets[i + 1] = local;
+    if (threadIdx.x == 0) totals[blockIdx.x] = total;
+}
+
+extern "C" __global__ void candle_wmma_add_tiles(
+    int32_t* offsets, const int32_t* tile_offsets, int n
+) {
+    const uint32_t i = blockIdx.x * DKR_SCAN_TILE + threadIdx.x;
+    if (i < static_cast<uint32_t>(n)) offsets[i + 1] += tile_offsets[blockIdx.x];
+}
+
+#define CANDLE_WMMA_PTX_ENTRY(NAME, T, M, N, WARPS_N) \
 extern "C" __global__ void NAME( \
     const T* input, const T* weights, const int32_t* sorted_token_ids, \
     const int32_t* expert_offsets, const float* topk_weights, T* output, \
     int num_experts, int topk, int size_m, int size_n, int size_k \
 ) { \
-    vllm_rs::moe_gemm_grouped_kernel<T, 8, 32, 1>( \
+    vllm_rs::moe_gemm_grouped_kernel<T, M, N, WARPS_N>( \
         input, weights, sorted_token_ids, expert_offsets, topk_weights, output, \
         num_experts, topk, size_m, size_n, size_k); \
 }
-CANDLE_WMMA_DECODE_ENTRY(candle_wmma_decode_f16, half)
+CANDLE_WMMA_PTX_ENTRY(candle_wmma_decode_f16, half, 8, 32, 1)
+CANDLE_WMMA_PTX_ENTRY(candle_wmma_prefill_f16, half, 16, 16, 2)
 #ifndef NO_BF16_KERNEL
-CANDLE_WMMA_DECODE_ENTRY(candle_wmma_decode_bf16, nv_bfloat16)
+CANDLE_WMMA_PTX_ENTRY(candle_wmma_decode_bf16, nv_bfloat16, 8, 32, 1)
+CANDLE_WMMA_PTX_ENTRY(candle_wmma_prefill_bf16, nv_bfloat16, 16, 16, 2)
 #endif
 
 #else // The original CUDA runtime fallback and prefill are unchanged.
@@ -329,4 +358,4 @@ extern "C" void moe_gemm_wmma(
     }
 #endif
 }
-#endif // CANDLE_WMMA_DECODE_PTX
+#endif // CANDLE_DENSE_WMMA_PTX
