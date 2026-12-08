@@ -17,6 +17,9 @@
 #include <cassert>
 constexpr int MATRIX_ROW_PADDING = 512;
 
+// DKR package revision marker for the reviewed warp-local tail synchronization.
+extern "C" __global__ void candle_dkr_moe_gguf_warp_tail_v1() {}
+
 constexpr int pad(int size, int padding) {
     if (padding == 0) return size;  // avoid divide-by-zero
     return ((size + padding - 1) / padding) * padding;
@@ -107,7 +110,8 @@ __global__ void moe_gemm_gguf_kernel(
     for (int i = laneId; i < blocks_per_row_x; i += WARP_SIZE) {
         w_shared_row[wrapId * blocks_per_row_x + i] = w_expert[row * blocks_per_row_x + i];
     }
-    __syncthreads();
+    // Each warp owns its own shared row. Other warps may return on the N tail.
+    __syncwarp();
 
     // accumulators for rows_per_block rows (usually 1)
     float acc = 0.0f;

@@ -16,7 +16,26 @@ extern "C" {
         stream: *mut c_void,
     ) -> i32;
 
-    // for unquntized models
+    // Unquantized grouped MoE on pre-Volta (SIMT FP16 storage, FP32 accumulation).
+    pub fn moe_gemm_simt_f16(
+        input: *const c_void,
+        weights: *const c_void,
+        sorted_token_ids: *const i32,
+        expert_ids: *const i32,
+        topk_weights: *const f32,
+        output: *mut c_void,
+        expert_counts: *mut i32,
+        expert_offsets: *mut i32,
+        num_experts: i32,
+        topk: i32,
+        size_m: i32,
+        size_n: i32,
+        size_k: i32,
+        is_prefill: bool,
+        stream: i64,
+    ) -> i32;
+
+    // for unquantized models
     pub fn moe_gemm_wmma(
         input: *const c_void,         // device pointer [size_m, size_k]
         weights: *const c_void,       // device pointer [num_experts, size_n, size_k]
@@ -52,7 +71,9 @@ extern "C" {
         stream: i64,
     );
 
-    pub fn moe_gemm_gguf_prefill(
+    #[cfg(candle_moe_wmma)]
+    #[link_name = "moe_gemm_gguf_prefill"]
+    fn moe_gemm_gguf_prefill_native(
         input: *const c_void, // input [size_m, size_k]
         weights: *const u8,   // weights [num_experts, size_n, size_k]
         sorted_token_ids: *const i32,
@@ -435,6 +456,8 @@ extern "C" {
     // ============== Dense GGUF MMQ launchers (from mmq_gguf/) ==============
 
     // MMQ quantize launchers (f32 -> block_q8_1_mmq, 3 scale layouts)
+    // Mistral.rs links its own launch_mmq_* functions with a different matmul ABI.
+    #[link_name = "candle_launch_mmq_quantize_q8_1_D4"]
     pub fn launch_mmq_quantize_q8_1_D4(
         x: *const c_void,
         ids: *const i32,
@@ -449,7 +472,8 @@ extern "C" {
         ne2: i64,
         ne3: i64,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_quantize_q8_1_DS4"]
     pub fn launch_mmq_quantize_q8_1_DS4(
         x: *const c_void,
         ids: *const i32,
@@ -464,7 +488,8 @@ extern "C" {
         ne2: i64,
         ne3: i64,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_quantize_q8_1_D2S6"]
     pub fn launch_mmq_quantize_q8_1_D2S6(
         x: *const c_void,
         ids: *const i32,
@@ -479,9 +504,10 @@ extern "C" {
         ne2: i64,
         ne3: i64,
         stream: *mut c_void,
-    );
+    ) -> i32;
 
     // MMQ matmul launchers (one per quant type)
+    #[link_name = "candle_launch_mmq_gguf_q4_0"]
     pub fn launch_mmq_gguf_q4_0(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -497,7 +523,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q4_1"]
     pub fn launch_mmq_gguf_q4_1(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -513,7 +540,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q5_0"]
     pub fn launch_mmq_gguf_q5_0(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -529,7 +557,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q5_1"]
     pub fn launch_mmq_gguf_q5_1(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -545,7 +574,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q8_0"]
     pub fn launch_mmq_gguf_q8_0(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -561,7 +591,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q2_k"]
     pub fn launch_mmq_gguf_q2_k(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -577,7 +608,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q3_k"]
     pub fn launch_mmq_gguf_q3_k(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -593,7 +625,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q4_k"]
     pub fn launch_mmq_gguf_q4_k(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -609,7 +642,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q5_k"]
     pub fn launch_mmq_gguf_q5_k(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -625,7 +659,8 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+    #[link_name = "candle_launch_mmq_gguf_q6_k"]
     pub fn launch_mmq_gguf_q6_k(
         tmp_fixup: *mut c_void,
         x: *const c_void,
@@ -641,5 +676,28 @@ extern "C" {
         smpbo: i64,
         warp_size: i32,
         stream: *mut c_void,
-    );
+    ) -> i32;
+}
+
+/// Returns false instead of referencing an unavailable pre-Volta FFI symbol.
+/// On true, the native launch was submitted; caller still owns synchronization.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn moe_gemm_gguf_prefill(
+    input: *const c_void, weights: *const u8, sorted_token_ids: *const i32,
+    expert_ids: *const i32, topk_weights: *const f32, output: *mut c_void,
+    num_experts: i32, topk: i32, size_m: i32, size_n: i32, size_k: i32,
+    input_dtype: i32, gguf_dtype: i32, stream: i64,
+) -> bool {
+    #[cfg(candle_moe_wmma)]
+    {
+        unsafe { moe_gemm_gguf_prefill_native(input,weights,sorted_token_ids,expert_ids,
+            topk_weights,output,num_experts,topk,size_m,size_n,size_k,input_dtype,gguf_dtype,stream); }
+        true
+    }
+    #[cfg(not(candle_moe_wmma))]
+    {
+        let _ = (input,weights,sorted_token_ids,expert_ids,topk_weights,output,
+            num_experts,topk,size_m,size_n,size_k,input_dtype,gguf_dtype,stream);
+        false
+    }
 }
