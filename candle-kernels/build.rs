@@ -118,6 +118,18 @@ fn main() -> Result<()> {
             wmma = wmma.arg("-DNO_BF16_KERNEL");
         }
         wmma.build_ptx()?.write(out_dir.join("moe_wmma_ptx.rs"))?;
+        let mut gguf = KernelBuilder::new()
+            .compute_cap(compute_cap)
+            .source_files(["src/moe/moe_wmma_gguf.cu"])
+            .watch(["src/moe/gguf.cuh"])
+            .arg("--expt-relaxed-constexpr")
+            .arg("-std=c++17")
+            .arg("-O3")
+            .arg("-DCANDLE_GGUF_WMMA_PTX");
+        if compute_cap < 80 {
+            gguf = gguf.arg("-DNO_BF16_KERNEL");
+        }
+        gguf.build_ptx()?.write(out_dir.join("moe_wmma_gguf_ptx.rs"))?;
     }
 
     // Static/hybrid compatibility only: native catalogue returned above.
@@ -157,11 +169,6 @@ fn main() -> Result<()> {
 
     if legacy_bf16 {
         moe_builder = moe_builder.arg("-DCANDLE_CUDA_BF16_FALLBACK=1");
-    }
-
-    // SM61 has no WMMA objects; SIMT exports the required compatibility stub.
-    if compute_cap < 70 {
-        moe_builder = moe_builder.arg("-DNO_WMMA_KERNEL");
     }
 
     // BF16 WMMA fragments require Ampere.

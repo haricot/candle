@@ -5,6 +5,8 @@ pub mod cutile;
 mod dkr_moe;
 #[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
 mod wmma_ptx;
+#[cfg(all(test, feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+mod wmma_gguf_ptx;
 #[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
 const DENSE_WMMA_PILOT: &str = "CANDLE_MOE_DENSE_WMMA";
 

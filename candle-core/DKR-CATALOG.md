@@ -79,17 +79,52 @@ supported destination for U2.
 **Promotion gate.** With the pilot switch unset, run the tests below on SM70
 (FP16) and SM80+ (FP16 and BF16), using a build for the respective architecture.
 The dense outputs and GPU prefix offsets must match their oracles exactly.
-On an idle device, check the per-shape PTX/legacy p95 ratio (budget: **≤1.10**)
-for both phases. Repeat the timing on stable clocks if it is noisy. Keep the
-GPU/toolkit, build revision and per-shape results with the promotion commit.
+On an idle device, measure first module/entry admission with an empty Candle
+cache separately (the driver JIT cache is not controlled by this test). For
+warm launches in both phases, there must be no statistically detectable P50
+slowdown (paired sign test, corrected for the number of cases), and the
+per-shape PTX/legacy P95 ratio must be **≤1.03**. This 3% margin is an
+experimental tolerance, not a performance target or proof of equivalence.
+Repeat noisy or inconclusive timings on stable clocks; the cached path should
+perform at least as well as the reference. Keep the GPU/toolkit, build
+revision and per-shape results with the promotion commit.
 
 ```sh
 cargo test -p candle-nn --features cuda --lib wmma_dense_ -- --ignored --nocapture --test-threads=1
 ```
 
 **When the gate passes:** switch dense WMMA to the driver path and remove
-`CANDLE_MOE_DENSE_WMMA`, the static dense `moe_gemm_wmma` call/export and its
-Pascal compatibility stub in the **same change**. Preserve the independent
+`CANDLE_MOE_DENSE_WMMA`, the static dense `moe_gemm_wmma` call/export and
+its Rust compatibility shim in the **same change**. Preserve the independent
 SIMT fallback for Pascal. If the gate fails, fix the regression before
 promotion; do not make silent fallback part of the driver path. GGUF WMMA
 prefill is a separate migration and must not keep the dense switch alive.
+
+### Consolidated loading and feature entry point
+
+Traditional built-in PTX and admitted native/typed PTX or CUBIN use the same
+driver-loading and per-context module/entry cache. Its keys keep built-in,
+native and typed artifacts separate and include the verified target and
+representation digests when applicable. Custom PTX passed by a caller keeps
+its separate name-based compatibility API. The canonical
+`cuda-kernel-catalog` feature also exposes the typed transport, without
+allowing the typed-only compatibility alias to bypass native catalogue
+admission. Transformers and PyO3 forward the canonical feature; historical
+downstream aliases retain their existing purpose.
+
+The SM61 production profile is still frozen. Its standalone bundler can
+verify and repackage a relocated sealed inventory using the exported
+profile; see the [builder documentation](../tools/dkr-s31-builder/README.md).
+Relocation does not requalify it for another architecture.
+
+### GGUF WMMA prefill candidate
+
+The modern WMMA GGUF PTX entries cover Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K. The same driver cache and device-side
+prefix handling are exercised by the paired test below. No new runtime
+selector was added, and the conventional launch remains the production
+control until physical parity/performance is known. The separate Pascal
+DP4A catalogue is not replaced by this path.
+
+```sh
+cargo test -p candle-nn --features cuda --lib wmma_gguf_prefill_matches_legacy -- --ignored
+```

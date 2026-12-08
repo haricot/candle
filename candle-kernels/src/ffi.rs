@@ -21,7 +21,8 @@ extern "C" {
         stream: i64,
     ) -> i32;
 
-    // for unquantized models
+    // The true WMMA launcher is compiled only on supported targets.
+    #[cfg(candle_moe_wmma)]
     pub fn moe_gemm_wmma(
         input: *const c_void,         // device pointer [size_m, size_k]
         weights: *const c_void,       // device pointer [num_experts, size_n, size_k]
@@ -685,5 +686,28 @@ pub unsafe fn moe_gemm_gguf_prefill(
         let _ = (input,weights,sorted_token_ids,expert_ids,topk_weights,output,
             num_experts,topk,size_m,size_n,size_k,input_dtype,gguf_dtype,stream);
         false
+    }
+}
+
+// Preserve the historical Rust compatibility API on Pascal without carrying
+// a second CUDA export that cannot execute WMMA. Ordinary Pascal dispatch
+// already calls the SIMT launcher directly.
+#[cfg(not(candle_moe_wmma))]
+pub unsafe extern "C" fn moe_gemm_wmma(
+    input: *const c_void, weights: *const c_void,
+    sorted_token_ids: *const i32, expert_ids: *const i32,
+    topk_weights: *const f32, output: *mut c_void,
+    expert_counts: *mut i32, expert_offsets: *mut i32,
+    num_experts: i32, topk: i32, size_m: i32, size_n: i32, size_k: i32,
+    dtype: i32, is_prefill: bool, stream: i64,
+) {
+    if dtype == 0 {
+        let _ = unsafe {
+            moe_gemm_simt_f16(
+                input, weights, sorted_token_ids, expert_ids, topk_weights, output,
+                expert_counts, expert_offsets, num_experts, topk, size_m, size_n,
+                size_k, is_prefill, stream,
+            )
+        };
     }
 }

@@ -6,7 +6,7 @@ use candle::cuda_backend::cudarc::driver::{
 use candle::cuda_backend::{kernels, CudaDType, CudaDevice};
 use candle::{CudaStorage, DType, Layout, Result, Storage, Tensor};
 
-fn view<'a, T: CudaDType>(
+pub(super) fn view<'a, T: CudaDType>(
     storage: &'a Storage,
     layout: &Layout,
     len: usize,
@@ -177,7 +177,7 @@ pub(super) fn launch<T: CudaDType + DeviceRepr + ValidAsZeroBits>(
 
 const PREFIX_TILE: usize = 256;
 
-fn prefix(
+pub(super) fn prefix(
     dev: &CudaDevice,
     counts: &CudaSlice<i32>,
     offsets: &mut CudaSlice<i32>,
@@ -237,6 +237,10 @@ fn prefix(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "wmma_benchmark.rs"]
+mod wmma_benchmark;
 
 #[cfg(test)]
 mod tests {
@@ -400,10 +404,27 @@ mod tests {
     #[test]
     #[ignore = "timing gate: needs an idle WMMA GPU and the pilot variable unset"]
     fn wmma_dense_cutover_latency() -> Result<()> {
+        use super::wmma_benchmark::{percentile_sorted, slowdown_p_value, MAX_P95_RATIO};
         use std::time::{Duration, Instant};
         assert!(std::env::var_os(super::super::DENSE_WMMA_PILOT).is_none());
         let device = candle::Device::new_cuda(0)?;
         let dtypes = gate_dtypes(&device)?;
+
+        // An empty Candle module cache, not a claim that the driver's
+        // persistent JIT cache is cold. Exclude these loads from warm samples.
+        let first = {
+            let cold = candle::Device::new_cuda(0)?;
+            cold.synchronize()?;
+            let start = Instant::now();
+            let entry = cold
+                .as_cuda_device()?
+                .get_or_load_func("candle_wmma_decode_count", &kernels::MOE_WMMA)?;
+            let elapsed = start.elapsed();
+            std::hint::black_box(entry);
+            elapsed
+        };
+        eprintln!("WMMA_DENSE_COLD candle_cache=empty driver_cache=uncontrolled module_first_entry_us={:.2}",
+            first.as_secs_f64() * 1e6);
 
         fn sample(device: &candle::Device, f: &dyn Fn() -> Result<Tensor>) -> Result<Duration> {
             device.synchronize()?;
@@ -421,6 +442,8 @@ mod tests {
         const TOPK: usize = 2;
         const SAMPLES: usize = 100;
         let mut within_budget = true;
+        // Correct for the four warm shapes evaluated per supported dtype.
+        let alpha = 0.05 / (dtypes.len() * 4) as f64;
         for dt in dtypes {
             let weights = Tensor::ones((E, N, K), dt, &device)?;
             for (tokens, is_prefill) in [(1, false), (16, false), (64, true), (256, true)] {
@@ -459,18 +482,28 @@ mod tests {
                         before.push(sample(&device, &legacy)?);
                     }
                 }
+                let p = slowdown_p_value(&before, &after);
                 before.sort_unstable();
                 after.sort_unstable();
-                let p95 = (SAMPLES * 95).div_ceil(100) - 1;
-                let ratio = after[p95].as_secs_f64() / before[p95].as_secs_f64();
-                eprintln!("WMMA_DENSE_CUTOVER dtype={dt:?} prefill={is_prefill} tokens={tokens} legacy_p95_us={:.2} ptx_p95_us={:.2} ratio={ratio:.4}",
-                    before[p95].as_secs_f64() * 1e6, after[p95].as_secs_f64() * 1e6);
-                within_budget &= ratio <= 1.10;
+                let (p50_before, p50_after) = (
+                    percentile_sorted(&before, 50),
+                    percentile_sorted(&after, 50),
+                );
+                let (p95_before, p95_after) = (
+                    percentile_sorted(&before, 95),
+                    percentile_sorted(&after, 95),
+                );
+                let p95_ratio = p95_after.as_secs_f64() / p95_before.as_secs_f64();
+                let median_slower = p50_after > p50_before && p < alpha;
+                eprintln!("WMMA_DENSE_WARM dtype={dt:?} prefill={is_prefill} tokens={tokens} legacy_p50_us={:.2} ptx_p50_us={:.2} legacy_p95_us={:.2} ptx_p95_us={:.2} p95_ratio={p95_ratio:.4} paired_p={p:.6} alpha={alpha:.6}",
+                    p50_before.as_secs_f64() * 1e6, p50_after.as_secs_f64() * 1e6,
+                    p95_before.as_secs_f64() * 1e6, p95_after.as_secs_f64() * 1e6);
+                within_budget &= p95_ratio <= MAX_P95_RATIO && !median_slower;
             }
         }
         assert!(
             within_budget,
-            "dense WMMA PTX exceeded the 10% p95 cutover budget"
+            "dense WMMA PTX regressed at P50 or exceeded the 3% warm P95 gate"
         );
         Ok(())
     }

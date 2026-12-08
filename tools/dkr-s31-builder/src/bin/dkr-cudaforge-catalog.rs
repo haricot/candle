@@ -1,7 +1,7 @@
 //! S5.5c: offline, Cudaforge-backed native recipe catalogue producer.
 //!
-//! No CUDA compiler is run. Source of truth is the versioned producer-local
-//! recipes/sm61.json; the Rust runtime consumes only sealed derived manifests.
+//! No CUDA compiler is run. Frozen V1 qualification bytes can come from the
+//! built-in profile or a detached file; Candle consumes sealed derived manifests.
 //! PTX, CUBIN, S5.1 receipts and historical S5.5a/b outputs stay unchanged.
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -10,11 +10,16 @@ use std::{
     env,
     error::Error,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
 type R<T> = Result<T, Box<dyn Error>>;
+
+// The V1 consumer also pins these exact bytes. Accepting a modified profile
+// would create a bundle that advertises V1 but that Candle cannot admit.
+const V1_SPEC_BYTES: &[u8] = include_bytes!("../../recipes/sm61.json");
+const V1_SPEC_SHA256: &str = "0ecc51c1809986bed1a48b588d493db3837eba695ee0ae0048441619c887c8f0";
 
 const SPEC_SCHEMA: &str = "DKR-CUDAFORGE-RECIPE-SPEC-V1";
 const SEAL_SCHEMA: &str = "CANDLE-DKR-R124-S51-SEAL-V1";
@@ -88,6 +93,19 @@ fn check_entry(symbols: &BTreeSet<&str>, recipe: &Value, key: &str) -> R<()> {
     Ok(())
 }
 
+fn load_profile(path: Option<&Path>) -> R<(Value, Vec<u8>, u32)> {
+    let bytes = match path {
+        Some(path) => read_limited(path, MAX_JSON_BYTES)?,
+        None => V1_SPEC_BYTES.to_vec(),
+    };
+    if digest(&bytes) != V1_SPEC_SHA256 {
+        return Err("unqualified V1 recipe profile: expected the frozen SM61 bytes".into());
+    }
+    let spec = serde_json::from_slice(&bytes)?;
+    let cc = validate_recipe_spec(&spec)?;
+    Ok((spec, bytes, cc))
+}
+
 fn validate_recipe_spec(spec: &Value) -> R<u32> {
     if spec["schema"] != SPEC_SCHEMA { return Err("unsupported Cudaforge recipe spec".into()); }
     let cc = spec["target_cc"].as_u64()
@@ -133,14 +151,17 @@ fn validate_recipe_spec(spec: &Value) -> R<u32> {
 }
 
 fn validate_source(
-    seal_path: &Path, spec: &Value,
+    seal_path: &Path, spec: &Value, catalogue_root: Option<&Path>,
 ) -> R<(PathBuf, Value, String, Value, String)> {
     let (seal, seal_bytes) = read_json(seal_path)?;
     if seal["schema"] != SEAL_SCHEMA ||
        seal["source_baseline"] != spec["source_baseline"] {
         return Err("S5.1 seal/schema/source baseline mismatch".into());
     }
-    let catalogue = PathBuf::from(field(&seal, "catalogue")?).canonicalize()?;
+    // The seal remains byte-for-byte unchanged when transported. An explicit
+    // location is only an alternative path to the exact same inventory.
+    let sealed_location = Path::new(field(&seal, "catalogue")?);
+    let catalogue = catalogue_root.unwrap_or(sealed_location).canonicalize()?;
     let inventory = &seal["catalogue_inventory"];
     let packages = object(&inventory["packages"], "S5.1 family inventory")?;
     if packages.len() != 25 { return Err("S5.1 native family cardinality changed".into()); }
@@ -298,50 +319,67 @@ fn compare_optional(result: &Value, path: &Option<PathBuf>, label: &str) -> R<()
     Ok(())
 }
 
+const HELP: &str = "\
+Usage:
+  dkr-cudaforge-catalog --seal FILE --cubins DIRECTORY --out DIRECTORY
+    [--profile FILE] [--catalogue DIRECTORY] [--compare-s55a FILE] [--compare-s55b FILE]
+  dkr-cudaforge-catalog --self-test [--profile FILE]
+  dkr-cudaforge-catalog --print-profile
+
+V1 accepts only the byte-identical frozen SM61 profile. The output must be a
+fresh absolute directory. No CUDA compiler or GPU is used.
+";
+
 fn main_inner() -> R<()> {
     let mut args = env::args_os().skip(1);
-    if args.len()==1 {
-        let first=args.next().ok_or("missing argument")?;
-        if first=="--self-test" {
-            let spec_path=Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes/sm61.json");
-            let (spec,_) = read_json(&spec_path)?;
-            validate_recipe_spec(&spec)?;
-            assert_eq!(spec["mmq"]["codecs"]["q4_0"][1]["shared_bytes"],13696);
-            assert_eq!(spec["mmq"]["codecs"]["q4_k"][4]["shared_bytes"],16064);
-            assert_eq!(spec["mmq"]["codecs"]["q2_k"][7]["shared_bytes"],34560);
-            println!("DKR_R124_S55C_PRODUCER_SELF_TEST=PASS");
-            return Ok(());
-        }
-    }
-    let mut seal=None;
-    let mut cubins=None;
-    let mut out=None;
-    let mut compare_mmq=None;
-    let mut compare_recipes=None;
-    let mut args=env::args_os().skip(1);
+    let mut options = BTreeMap::<String, PathBuf>::new();
+    let mut self_test = false;
     while let Some(flag) = args.next() {
-        let value=PathBuf::from(args.next().ok_or("expected option value")?);
-        match flag.to_string_lossy().as_ref() {
-            "--seal" => seal=Some(value),
-            "--cubins" => cubins=Some(value),
-            "--out" => out=Some(value),
-            "--compare-s55a" => compare_mmq=Some(value),
-            "--compare-s55b" => compare_recipes=Some(value),
-            _ => return Err(format!("unknown producer argument: {}", flag.to_string_lossy()).into()),
+        let name = flag.to_str().ok_or("invalid producer option")?;
+        match name {
+            "--help" | "-h" | "--print-profile" if options.is_empty() && !self_test && args.len() == 0 => {
+                if name == "--print-profile" {
+                    let (_, bytes, _) = load_profile(None)?;
+                    std::io::stdout().lock().write_all(&bytes)?;
+                } else {
+                    print!("{HELP}");
+                }
+                return Ok(());
+            }
+            "--self-test" if !self_test => self_test = true,
+            "--seal" | "--cubins" | "--out" | "--profile" | "--catalogue"
+            | "--compare-s55a" | "--compare-s55b" => {
+                let value = PathBuf::from(args.next().ok_or("expected option value")?);
+                if options.insert(name.to_owned(), value).is_some() {
+                    return Err(format!("duplicate producer argument: {name}").into());
+                }
+            }
+            _ => return Err(format!("unknown or incompatible producer argument: {name}").into()),
         }
     }
-    let seal=seal.ok_or("missing --seal")?;
-    let cubins=cubins.ok_or("missing --cubins")?;
-    let out:PathBuf=out.ok_or("missing --out")?;
+    let profile = options.remove("--profile");
+    let (spec,spec_bytes,cc) = load_profile(profile.as_deref())?;
+    if self_test {
+        if !options.is_empty() {
+            return Err("--self-test only accepts --profile".into());
+        }
+        assert_eq!(spec["mmq"]["codecs"]["q4_0"][1]["shared_bytes"],13696);
+        assert_eq!(spec["mmq"]["codecs"]["q4_k"][4]["shared_bytes"],16064);
+        assert_eq!(spec["mmq"]["codecs"]["q2_k"][7]["shared_bytes"],34560);
+        println!("DKR_R124_S55C_PRODUCER_SELF_TEST=PASS");
+        return Ok(());
+    }
+
+    let seal = options.remove("--seal").ok_or("missing --seal")?.canonicalize()?;
+    let cubins = options.remove("--cubins").ok_or("missing --cubins")?.canonicalize()?;
+    let out = options.remove("--out").ok_or("missing --out")?;
+    let override_root = options.remove("--catalogue");
+    let compare_mmq = options.remove("--compare-s55a");
+    let compare_recipes = options.remove("--compare-s55b");
     if !out.is_absolute() || out.exists() {
         return Err("output must be a fresh absolute directory; historical data cannot be overwritten".into());
     }
-    let seal=seal.canonicalize()?;
-    let cubins=cubins.canonicalize()?;
-    let spec_path=Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes/sm61.json");
-    let (spec,spec_bytes) = read_json(&spec_path)?;
-    let cc=validate_recipe_spec(&spec)?;
-    let (catalogue,source,seal_sha,index_sha,index_mode)=validate_source(&seal,&spec)?;
+    let (catalogue,source,seal_sha,index_sha,index_mode)=validate_source(&seal,&spec,override_root.as_deref())?;
     let cubin_sha=validate_cubins(&cubins,&source,cc)?;
     let (mmq,recipes)=make_manifests(
         &spec,&catalogue,&source,&seal_sha,&index_sha,&index_mode,cc)?;

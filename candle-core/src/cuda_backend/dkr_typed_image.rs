@@ -3,13 +3,13 @@
 //! device-scoped image policy, CUDA context and admission/fallback rules.
 //! Operation manifests, argument ABI and producer attestations belong to callers.
 
-use super::{dkr_image_policy::DkrImageMode, CudaDevice, CudaFunc, DkrLoadedModule, WrapErr};
+use super::{dkr_image_policy::DkrImageMode, CudaCacheStatus, CudaDevice, CudaFunc, CudaImageKeyRef, WrapErr};
 use crate::Result;
 use cudarc::driver::{CudaFunction, CudaModule};
 use cudarc::nvrtc::Ptx;
 use dkr_kernel_registry::{telemetry::{self, Event}, VerifiedArtifact, TYPED_ABI};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 const MAX_TYPED_CUBIN_BYTES: usize = 32 * 1024 * 1024;
 
@@ -71,27 +71,10 @@ impl CudaDevice {
         }
         // A typed image and a native image with the same PTX hash may have
         // different provenance. This namespace deliberately remains separate.
-        let key = (artifact.key().clone(), cubin_sha);
-        let cache = self.dkr_typed_functions.read().unwrap();
-        if let Some(function) = cache.get(&key).and_then(|module| module.functions.get(entry)) {
-            evidence.record(Event::FunctionHit);
-            return Ok((CudaFunc::new(function.clone(), self.stream.clone()), false));
-        }
-        drop(cache);
-        let mut cache = self.dkr_typed_functions.write().unwrap();
-        if let Some(function) = cache.get(&key).and_then(|module| module.functions.get(entry)) {
-            evidence.record(Event::FunctionHit);
-            return Ok((CudaFunc::new(function.clone(), self.stream.clone()), false));
-        }
-        evidence.record(Event::FunctionMiss);
-        let first = !cache.contains_key(&key);
-        let function = if let Some(loaded) = cache.get_mut(&key) {
-            let function = loaded.module.load_function(entry).w()?;
-            loaded.functions.insert(entry.into(), function.clone());
-            function
-        } else {
+        let key = CudaImageKeyRef::Typed(artifact.key(), cubin_sha.as_deref());
+        let (function, status) = self.resolve_cuda_image(key, entry, || evidence.record(Event::FunctionMiss), || {
             let load_ptx = || -> Result<(Arc<CudaModule>, CudaFunction)> {
-                let (module, function) = self.load_dkr_image_entry(artifact.ptx().into(), entry)?;
+                let (module, function) = self.load_cuda_image_entry(artifact.ptx().into(), entry)?;
                 if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                     eprintln!("CANDLE_DKR_TYPED_IMAGE_LOADED target=sm{} format=ptx ptx_sha256={}", target, sha);
                 }
@@ -99,14 +82,14 @@ impl CudaDevice {
             };
             let load_cubin = |image: &[u8]| -> Result<(Arc<CudaModule>, CudaFunction)> {
                 let (module, function) =
-                    self.load_dkr_image_entry(Ptx::from_binary(image.to_vec()), entry)?;
+                    self.load_cuda_image_entry(Ptx::from_binary(image.to_vec()), entry)?;
                 if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                     eprintln!("CANDLE_DKR_TYPED_IMAGE_LOADED target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
-                        target, key.1.as_deref().unwrap_or(""), sha);
+                        target, cubin_sha.as_deref().unwrap_or(""), sha);
                 }
                 Ok((module, function))
             };
-            let (module, function) = self.dkr_image_mode.load_verified(
+            self.dkr_image_mode.load_verified(
                 usable_cubin.map(|(image, _)| image),
                 load_ptx,
                 load_cubin,
@@ -115,15 +98,14 @@ impl CudaDevice {
                     "CANDLE_DKR_TYPED_IMAGE_FALLBACK target=sm{} reason=module_admission_failure error={}",
                     target, error
                 ),
-            )?;
-            cache.insert(key, DkrLoadedModule {
-                module,
-                functions: HashMap::from([(entry.to_owned(), function.clone())]),
-            });
-            function
-        };
-        if first { evidence.record(Event::ModuleLoaded); }
-        Ok((CudaFunc::new(function, self.stream.clone()), first))
+            )
+        })?;
+        match status {
+            CudaCacheStatus::Hit => evidence.record(Event::FunctionHit),
+            CudaCacheStatus::ImageLoaded => evidence.record(Event::ModuleLoaded),
+            CudaCacheStatus::EntryLoaded => (),
+        }
+        Ok((function, status == CudaCacheStatus::ImageLoaded))
     }
 }
 

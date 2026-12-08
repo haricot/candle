@@ -19,7 +19,9 @@
 #include <vector>
 #include <cassert>
 #include <cstring>
+#ifndef CANDLE_GGUF_WMMA_PTX
 #include "moe_utils.cuh"
+#endif
 using namespace nvcuda::wmma;
 
 // Constants from original kernel
@@ -122,7 +124,11 @@ __forceinline__ __device__ void dequantize_block_warp(
  * @param gguf_dtype        GGUF quantization type ID (e.g., Q8_0)
 */
 template<typename T, int qk, typename block_q_t, int wrap_size>
+#ifdef CANDLE_GGUF_WMMA_PTX
+__device__ __forceinline__ void moe_gemm_gguf_prefill_kernel(
+#else
 __global__ void moe_gemm_gguf_prefill_kernel(
+#endif
     const T* __restrict__ input,
     const uint8_t* __restrict__ weights, // Now uint8_t*
     const int32_t* __restrict__ sorted_token_ids,
@@ -210,6 +216,12 @@ __global__ void moe_gemm_gguf_prefill_kernel(
                 if (m_seg < num_rows_in_segment && k_global < size_k) {
                     int token_pair_index = segment_start + m_seg; 
                     int token_index = sorted_token_ids[token_pair_index];
+#ifdef CANDLE_GGUF_WMMA_PTX
+                    if (token_index < 0 || token_index >= size_m) {
+                        *reinterpret_cast<VecT*>(&A_sh[m_local * qk + k_local]) = zero_vec;
+                        continue;
+                    }
+#endif
                     int input_index = token_index / (topk_weights? 1: topk);
                     *reinterpret_cast<VecT*>(&A_sh[m_local * qk + k_local]) = *reinterpret_cast<const VecT*>(
                         &input[(size_t)input_index * size_k + k_global]
@@ -288,6 +300,9 @@ __global__ void moe_gemm_gguf_prefill_kernel(
                 int token_pair_index = segment_start + m_seg;
                 if (token_pair_index < size_m) {
                     int token_index = sorted_token_ids[token_pair_index];
+#ifdef CANDLE_GGUF_WMMA_PTX
+                    if (token_index < 0 || token_index >= size_m) continue;
+#endif
                     float val = C_sh[m_local_c * N_BLK + n_local_c]; 
                     if (topk_weights) {
                         val *= topk_weights[token_index];
@@ -298,6 +313,30 @@ __global__ void moe_gemm_gguf_prefill_kernel(
         }
     } // end m_base loop
 }
+
+#ifdef CANDLE_GGUF_WMMA_PTX
+// Same template specializations and block geometry as the legacy entry.
+#define CANDLE_GGUF_ENTRY(NAME, T, QK, BLOCK, LANES, CODEC) \
+extern "C" __global__ void NAME( \
+    const T* input, const uint8_t* weights, const int32_t* sorted, \
+    const int32_t* offsets, const float* scales, float* output, \
+    int experts, int topk, int routes, int n, int k \
+) { \
+    moe_gemm_gguf_prefill_kernel<T, QK, BLOCK, LANES>( \
+        input, weights, sorted, offsets, scales, output, experts, topk, routes, n, k, CODEC); \
+}
+#define CANDLE_GGUF_ENTRIES(T, SUFFIX) \
+    CANDLE_GGUF_ENTRY(candle_gguf_wmma_q8_0_##SUFFIX, T, QK8_0, block_q8_0, 32, 0) \
+    CANDLE_GGUF_ENTRY(candle_gguf_wmma_q4_k_##SUFFIX, T, QK_K, block_q4_K, 32, 1) \
+    CANDLE_GGUF_ENTRY(candle_gguf_wmma_q2_k_##SUFFIX, T, QK_K, block_q2_K, 64, 2) \
+    CANDLE_GGUF_ENTRY(candle_gguf_wmma_q3_k_##SUFFIX, T, QK_K, block_q3_K, 64, 3) \
+    CANDLE_GGUF_ENTRY(candle_gguf_wmma_q5_k_##SUFFIX, T, QK_K, block_q5_K, 64, 4) \
+    CANDLE_GGUF_ENTRY(candle_gguf_wmma_q6_k_##SUFFIX, T, QK_K, block_q6_K, 64, 5)
+CANDLE_GGUF_ENTRIES(half, f16)
+#ifndef NO_BF16_KERNEL
+CANDLE_GGUF_ENTRIES(nv_bfloat16, bf16)
+#endif
+#else
 
 #define LAUNCH_MOE_GGUF_PREFILL(DTYPE) \
     if (gguf_type == 0) {\
@@ -420,3 +459,4 @@ extern "C" void moe_gemm_gguf_prefill(
     cudaFreeAsync(expert_counts, stream);
     cudaFreeAsync(expert_offsets, stream);
 }
+#endif // CANDLE_GGUF_WMMA_PTX

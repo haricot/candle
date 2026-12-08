@@ -1,4 +1,51 @@
-# DKR-R1.22/S3.1–S3.2 — Candle native module bridge
+# Standalone Candle DKR producer
+
+## V1 bundle assembly away from the build checkout
+
+`dkr-cudaforge-catalog` assembles an existing set of PTX/CUBIN artifacts and
+qualification metadata. It is an offline producer, not a Candle runtime
+dependency and not a replacement for the traditional CUDA compiler path.
+Once built, this binary can be copied to another machine or directory;
+it does not read the producer checkout and needs neither a GPU nor NVCC.
+Build it independently:
+
+```sh
+cargo build --manifest-path tools/dkr-s31-builder/Cargo.toml --bin dkr-cudaforge-catalog
+```
+
+With the executable on `PATH`, export or supply the qualification profile,
+and point the unchanged escrowed seal at its relocated payload if needed:
+
+```sh
+dkr-cudaforge-catalog --print-profile > /handoff/sm61-profile.json
+dkr-cudaforge-catalog --self-test --profile /handoff/sm61-profile.json
+dkr-cudaforge-catalog \
+  --profile /handoff/sm61-profile.json \
+  --seal /handoff/s51-seal.json \
+  --catalogue /handoff/native \
+  --cubins /handoff/cubin-inventory \
+  --out /handoff/new-bundle
+```
+
+The V1 profile is still **only SM61**, with the original SHA-256 identity.
+Editing or reserializing the JSON is not a new qualified profile. Omitting
+`--profile` uses that same built-in byte sequence, and omitting
+`--catalogue` uses the location recorded in the seal, preserving existing
+invocations. Relocation never rewrites the seal: its digest, index and
+per-family package and CUBIN digests still have to match. The output is a
+fresh directory with the same V1 manifests; Candle's consumer needs those
+artifacts, not the profile or producer. This handoff is an integrity and
+reproducibility check, not a signature or a hardware qualification. Use only
+trusted artifact sets.
+
+The separate `candle-dkr-s31-builder --output` PTX compiler still needs the
+Candle kernel sources and appropriate CUDA compiler; `--index-existing`
+reuses already staged PTX. No new architecture is enabled by moving the
+bundler or its profile.
+
+## Historical development notes
+
+### DKR-R1.22/S3.1–S3.2 — Candle native module bridge
 
 Branch base: d99f6d77e507688bd9e4b654fbe20ac9e18238fc. This branch is standalone and does not depend on Mistral.rs.
 

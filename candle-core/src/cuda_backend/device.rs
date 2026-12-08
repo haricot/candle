@@ -18,10 +18,10 @@ mod dkr_catalog_requirement;
 #[cfg(feature = "cuda-dkr-catalog")]
 #[path = "dkr_s31.rs"]
 mod dkr_s31;
-#[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
+#[cfg(any(candle_dkr_qualified_default, feature = "cuda-kernel-catalog", feature = "cuda-dkr-typed-image"))]
 #[path = "dkr_image_policy.rs"]
 mod dkr_image_policy;
-#[cfg(feature = "cuda-dkr-typed-image")]
+#[cfg(any(feature = "cuda-kernel-catalog", feature = "cuda-dkr-typed-image"))]
 #[path = "dkr_typed_image.rs"]
 mod dkr_typed_image;
 
@@ -64,33 +64,36 @@ impl Drop for CudaGraphHtodCacheGuard {
     }
 }
 
-#[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-dkr-typed-image"))]
-struct DkrLoadedModule {
-    module: Arc<cudarc::driver::CudaModule>,
+type DriverModule = Arc<cudarc::driver::CudaModule>;
+
+#[path = "cuda_cache_key.rs"]
+mod cache_key;
+use cache_key::{CacheKeyIdentity, CudaImageKey, CudaImageKeyRef};
+
+struct LoadedCudaImage {
+    module: DriverModule,
     functions: HashMap<String, CudaFunction>,
 }
 
-pub struct ModuleStore {
-    mdls: [Option<Arc<cudarc::driver::CudaModule>>; kernels::ALL_IDS.len()],
-
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CudaCacheStatus {
+    Hit,
+    EntryLoaded,
+    ImageLoaded,
 }
 
 #[derive(Clone)]
 pub struct CudaDevice {
     id: DeviceId,
     context: Arc<cudarc::driver::CudaContext>,
-    modules: Arc<std::sync::RwLock<ModuleStore>>,
+    images: Arc<RwLock<HashMap<CudaImageKey, LoadedCudaImage>>>,
     #[cfg(feature = "cuda-dkr-catalog")]
     dkr_s31: Option<Arc<dkr_s31::ExternalModules>>,
-    #[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
+    #[cfg(any(candle_dkr_qualified_default, feature = "cuda-kernel-catalog", feature = "cuda-dkr-typed-image"))]
     dkr_image_mode: dkr_image_policy::DkrImageMode,
     #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
     bf16_matmul_route: super::bf16_recipe::Bf16MatmulRoute,
     custom_modules: Arc<std::sync::RwLock<HashMap<String, Arc<cudarc::driver::CudaModule>>>>,
-    #[cfg(feature = "cuda-dkr-catalog")]
-    dkr_functions: Arc<RwLock<HashMap<dkr_kernel_registry::ArtifactKey, DkrLoadedModule>>>,
-    #[cfg(feature = "cuda-dkr-typed-image")]
-    dkr_typed_functions: Arc<RwLock<HashMap<(dkr_kernel_registry::ArtifactKey, Option<String>), DkrLoadedModule>>>,
     stream: Arc<cudarc::driver::CudaStream>,
     pub(crate) blas: Arc<cudarc::cublas::CudaBlas>,
     curand: Arc<Mutex<CudaRng>>,
@@ -380,17 +383,50 @@ impl CudaDevice {
         Ok(CudaFunc::new(func,self.stream.clone()))
     }
 
-    /// Common driver entrypoint for verified catalogue images. Each ABI
-    /// adapter owns validation, target admission and its cache namespace.
-    #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-dkr-typed-image"))]
-    fn load_dkr_image_entry(
+    /// Common driver admission for built-in and verified external images.
+    fn load_cuda_image_entry(
         &self,
         image: cudarc::nvrtc::Ptx,
         name: &str,
-    ) -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
+    ) -> Result<(DriverModule, CudaFunction)> {
         let module = self.context.load_module(image).w()?;
         let function = module.load_function(name).w()?;
         Ok((module, function))
+    }
+
+    /// The cache belongs to this CUDA context. Verified pairs keep
+    /// separate identities; the immutable policy selects one image on
+    /// admission. Failed admissions never cache a module.
+    fn resolve_cuda_image(
+        &self,
+        key: CudaImageKeyRef<'_>,
+        name: &str,
+        on_miss: impl FnOnce(),
+        admit: impl FnOnce() -> Result<(DriverModule, CudaFunction)>,
+    ) -> Result<(CudaFunc, CudaCacheStatus)> {
+        if let Some(function) = self.images.read().unwrap().get(&key as &dyn CacheKeyIdentity).and_then(|image| image.functions.get(name)) {
+            return Ok((CudaFunc::new(function.clone(), self.stream.clone()), CudaCacheStatus::Hit));
+        }
+        let mut images = self.images.write().unwrap();
+        let (function, status) = if let Some(image) = images.get_mut(&key as &dyn CacheKeyIdentity) {
+            if let Some(function) = image.functions.get(name) {
+                (function.clone(), CudaCacheStatus::Hit)
+            } else {
+                on_miss();
+                let function = image.module.load_function(name).w()?;
+                image.functions.insert(name.to_owned(), function.clone());
+                (function, CudaCacheStatus::EntryLoaded)
+            }
+        } else {
+            on_miss();
+            let (module, function) = admit()?;
+            images.insert(key.owned(), LoadedCudaImage {
+                module,
+                functions: HashMap::from([(name.to_owned(), function.clone())]),
+            });
+            (function, CudaCacheStatus::ImageLoaded)
+        };
+        Ok((CudaFunc::new(function, self.stream.clone()), status))
     }
 
     /// Shared content-addressed module/function cache. Both ABI adapters validate
@@ -402,44 +438,27 @@ impl CudaDevice {
         use dkr_kernel_registry::telemetry::{self,Event};
         let ev=telemetry::handle("transport","verified_module",name,artifact.key().sha256(),artifact.key().target_cc());
         if !artifact.has_entry(name) { ev.record(Event::Rejected);crate::bail!("DKR entry absent: {name}"); }
-        let cached = self.dkr_functions.read().unwrap();
-        if let Some(func) = cached.get(artifact.key()).and_then(|m|m.functions.get(name)) {
-            ev.record(Event::FunctionHit);
-            return Ok((CudaFunc::new(func.clone(),self.stream.clone()),false));
-        }
-        drop(cached);
-        let mut cached=self.dkr_functions.write().unwrap();
-        if let Some(func)=cached.get(artifact.key()).and_then(|m|m.functions.get(name)){
-            ev.record(Event::FunctionHit);
-            return Ok((CudaFunc::new(func.clone(),self.stream.clone()),false));
-        }
-        // Context is verified once for each physical module on its cold path.
-        ev.record(Event::FunctionMiss);
-        let first=!cached.contains_key(artifact.key());
-        if first {
-            let (major,minor)=self.context.compute_capability().w()?;
-            if (major as u32)*10+(minor as u32) < artifact.key().target_cc(){
+        #[cfg(candle_dkr_cubin)]
+        let cubin = self.dkr_s31.as_ref().and_then(|provider| provider.cubin_for(artifact));
+        #[cfg(candle_dkr_cubin)]
+        let cubin_sha = cubin.map(|image| image.sha256);
+        #[cfg(not(candle_dkr_cubin))]
+        let cubin_sha = None;
+        let key = CudaImageKeyRef::Native(artifact.key(), cubin_sha);
+        let (func, status) = self.resolve_cuda_image(key, name, || ev.record(Event::FunctionMiss), || {
+            let (major, minor) = self.context.compute_capability().w()?;
+            if (major as u32) * 10 + (minor as u32) < artifact.key().target_cc() {
                 ev.record(Event::Rejected);
                 crate::bail!("DKR artifact architecture exceeds device");
             }
-        }
-        let func = if let Some(loaded)=cached.get_mut(artifact.key()) {
-            let func=loaded.module.load_function(name).w()?;
-            loaded.functions.insert(name.to_owned(),func.clone());
-            func
-        } else {
             #[cfg(candle_dkr_qualified_default)]
             let (module, func) = {
-                let image = self.dkr_s31.as_ref()
-                    .and_then(|provider| provider.cubin_for(artifact))
+                let image = cubin
                     .ok_or_else(|| crate::Error::Msg(
                         "qualified default missing attested CUBIN: refusing unverified fallback".into()
                     ))?;
-                // The selected image mode is fixed at device initialization:
-                // the shared module cache remains keyed by the PTX identity
-                // because both representations have the same verified ABI.
                 let load_ptx = || -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
-                    let (module, func) = self.load_dkr_image_entry(artifact.ptx().into(), name)?;
+                    let (module, func) = self.load_cuda_image_entry(artifact.ptx().into(), name)?;
                     if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                         eprintln!(
                             "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=ptx ptx_sha256={}",
@@ -449,7 +468,7 @@ impl CudaDevice {
                     Ok((module, func))
                 };
                 let load_cubin = |bytes: &[u8]| -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
-                    let (module, func) = self.load_dkr_image_entry(
+                    let (module, func) = self.load_cuda_image_entry(
                         cudarc::nvrtc::Ptx::from_binary(bytes.to_vec()), name,
                     )?;
                     if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
@@ -476,12 +495,11 @@ impl CudaDevice {
             let (module, func) = {
                 #[cfg(candle_dkr_cubin)]
                 let (module, func) = {
-                    let image = self.dkr_s31.as_ref()
-                        .and_then(|provider| provider.cubin_for(artifact))
+                    let image = cubin
                         .ok_or_else(|| crate::Error::Msg(
                             "verified CUBIN image unavailable; refusing PTX fallback".into()
                         ))?;
-                    let (module, func) = self.load_dkr_image_entry(
+                    let (module, func) = self.load_cuda_image_entry(
                         cudarc::nvrtc::Ptx::from_binary(image.image.to_vec()), name,
                     )?;
                     if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
@@ -494,16 +512,17 @@ impl CudaDevice {
                     (module, func)
                 };
                 #[cfg(not(candle_dkr_cubin))]
-                let (module, func) = self.load_dkr_image_entry(artifact.ptx().into(), name)?;
+                let (module, func) = self.load_cuda_image_entry(artifact.ptx().into(), name)?;
                 (module, func)
             };
-            let mut functions=HashMap::new();
-            functions.insert(name.to_owned(),func.clone());
-            cached.insert(artifact.key().clone(),DkrLoadedModule{module,functions});
-            func
-        };
-        if first {ev.record(Event::ModuleLoaded);}
-        Ok((CudaFunc::new(func,self.stream.clone()),first))
+            Ok((module, func))
+        })?;
+        match status {
+            CudaCacheStatus::Hit => ev.record(Event::FunctionHit),
+            CudaCacheStatus::ImageLoaded => ev.record(Event::ModuleLoaded),
+            CudaCacheStatus::EntryLoaded => (),
+        }
+        Ok((func, status == CudaCacheStatus::ImageLoaded))
     }
 
     pub fn get_or_load_func(&self, fn_name: &str, mdl: &kernels::Module) -> Result<CudaFunc> {
@@ -522,25 +541,11 @@ impl CudaDevice {
         let static_ptx = mdl.static_ptx().ok_or_else(|| crate::Error::Msg(
             format!("built-in PTX omitted; no native catalogue entry for module {} / {fn_name}", mdl.index())
         ))?;
-        #[cfg(feature = "cuda-dkr-catalog")] let module_index=mdl.index();
-        let ms = self.modules.read().unwrap();
-        if let Some(mdl) = ms.mdls[mdl.index()].as_ref() {
-            let f=CudaFunc::new(mdl.load_function(fn_name).w()?,self.stream.clone());
-            #[cfg(feature = "cuda-dkr-catalog")] let f=f.native_evidence(dkr_s31::family(module_index).unwrap_or("unknown"),fn_name,None);
-            return Ok(f);
-        }
-        drop(ms);
-        let mut ms = self.modules.write().unwrap();
-        if let Some(module)=ms.mdls[mdl.index()].as_ref(){
-            let f=CudaFunc::new(module.load_function(fn_name).w()?,self.stream.clone());
-            #[cfg(feature = "cuda-dkr-catalog")] let f=f.native_evidence(dkr_s31::family(module_index).unwrap_or("unknown"),fn_name,None);
-            return Ok(f);
-        }
-        let module=self.context.load_module(static_ptx.into()).w()?;
-        let func=module.load_function(fn_name).w()?;
-        ms.mdls[mdl.index()]=Some(module);
-        let f=CudaFunc::new(func,self.stream.clone());
-        #[cfg(feature = "cuda-dkr-catalog")] let f=f.native_evidence(dkr_s31::family(module_index).unwrap_or("unknown"),fn_name,None);
+        let (f, _) = self.resolve_cuda_image(CudaImageKeyRef::Builtin(&mdl.index()), fn_name, || (), || {
+            self.load_cuda_image_entry(static_ptx.into(), fn_name)
+        })?;
+        #[cfg(feature = "cuda-dkr-catalog")]
+        let f = f.native_evidence(dkr_s31::family(mdl.index()).unwrap_or("unknown"), fn_name, None);
         Ok(f)
     }
 
@@ -681,7 +686,7 @@ impl CudaDevice {
     ) -> Result<Self> {
         #[cfg(feature = "cuda-dkr-catalog")]
         let dkr_s31 = dkr_s31::ExternalModules::from_env(&context)?.map(Arc::new);
-        #[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
+        #[cfg(any(candle_dkr_qualified_default, feature = "cuda-kernel-catalog", feature = "cuda-dkr-typed-image"))]
         let dkr_image_mode = {
             // Catalogue admission above already checked exact GPU target,
             // all native manifests, CUBIN digests, and producer attestation.
@@ -703,6 +708,7 @@ impl CudaDevice {
             cfg!(feature = "cuda-dkr-s31"),
             cfg!(candle_dkr_qualified_default),
             cfg!(feature = "cuda-dkr-typed-image"),
+            cfg!(feature = "cuda-kernel-catalog"),
         ) && dkr_s31.is_none() {
             crate::bail!("native cuda-dkr-catalog requires a verified native catalogue (CANDLE_DKR_S31_DIR or DKR_EMBED_NATIVE_DIR)");
         }
@@ -722,28 +728,20 @@ impl CudaDevice {
         };
         let blas = cudarc::cublas::CudaBlas::new(stream.clone()).w()?;
         let curand = cudarc::curand::CudaRng::new(299792458, stream.clone()).w()?;
-        let module_store = ModuleStore {
-            mdls: [const { None }; kernels::ALL_IDS.len()],
-
-        };
         Ok(Self {
             id: DeviceId::new(),
             context,
             stream,
             blas: Arc::new(blas),
             curand: Arc::new(Mutex::new(CudaRng(curand))),
-            modules: Arc::new(std::sync::RwLock::new(module_store)),
+            images: Arc::new(RwLock::new(HashMap::new())),
             #[cfg(feature = "cuda-dkr-catalog")]
             dkr_s31,
-            #[cfg(any(candle_dkr_qualified_default, feature = "cuda-dkr-typed-image"))]
+            #[cfg(any(candle_dkr_qualified_default, feature = "cuda-kernel-catalog", feature = "cuda-dkr-typed-image"))]
             dkr_image_mode,
             #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
             bf16_matmul_route,
             custom_modules: Arc::new(std::sync::RwLock::new(HashMap::new())),
-            #[cfg(feature = "cuda-dkr-catalog")]
-            dkr_functions: Arc::new(RwLock::new(HashMap::new())),
-            #[cfg(feature = "cuda-dkr-typed-image")]
-            dkr_typed_functions: Arc::new(RwLock::new(HashMap::new())),
             seed_value: Arc::new(RwLock::new(299792458)),
         })
     }

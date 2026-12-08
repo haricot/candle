@@ -283,22 +283,3 @@ extern "C" int moe_gemm_simt_f16(
     );
     return static_cast<int>(cudaGetLastError());
 }
-
-#ifdef NO_WMMA_KERNEL
-extern "C" void moe_gemm_wmma(
-    const void* input, const void* weights,
-    const int32_t* sorted_token_ids, const int32_t* expert_ids,
-    const float* topk_weights, void* output,
-    int32_t* expert_counts, int32_t* expert_offsets,
-    int num_experts, int topk, int size_m, int size_n, int size_k,
-    int data_type, bool is_prefill, cudaStream_t stream
-) {
-    if (data_type == 0) {
-        moe_gemm_simt_f16(
-            input, weights, sorted_token_ids, expert_ids, topk_weights, output,
-            expert_counts, expert_offsets, num_experts, topk, size_m, size_n,
-            size_k, is_prefill, stream
-        );
-    }
-}
-#endif
