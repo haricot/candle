@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use super::{CudaError, CudaStorage, CudaStorageSlice, WrapErr};
 
 #[cfg(feature = "cuda-dkr-catalog")]
+#[path = "dkr_catalog_requirement.rs"]
+mod dkr_catalog_requirement;
+#[cfg(feature = "cuda-dkr-catalog")]
 #[path = "dkr_s31.rs"]
 mod dkr_s31;
 #[cfg(any(feature = "cuda-dkr-qualified-default", feature = "cuda-dkr-typed-image"))]
@@ -377,6 +380,19 @@ impl CudaDevice {
         Ok(CudaFunc::new(func,self.stream.clone()))
     }
 
+    /// Common driver entrypoint for verified catalogue images. Each ABI
+    /// adapter owns validation, target admission and its cache namespace.
+    #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-dkr-typed-image"))]
+    fn load_dkr_image_entry(
+        &self,
+        image: cudarc::nvrtc::Ptx,
+        name: &str,
+    ) -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
+        let module = self.context.load_module(image).w()?;
+        let function = module.load_function(name).w()?;
+        Ok((module, function))
+    }
+
     /// Shared content-addressed module/function cache. Both ABI adapters validate
     /// semantic arguments before using this transport. Context ownership remains here.
     #[cfg(feature = "cuda-dkr-catalog")]
@@ -414,7 +430,6 @@ impl CudaDevice {
         } else {
             #[cfg(feature = "cuda-dkr-qualified-default")]
             let (module, func) = {
-                use dkr_image_policy::DkrImageMode;
                 let image = self.dkr_s31.as_ref()
                     .and_then(|provider| provider.cubin_for(artifact))
                     .ok_or_else(|| crate::Error::Msg(
@@ -424,8 +439,7 @@ impl CudaDevice {
                 // the shared module cache remains keyed by the PTX identity
                 // because both representations have the same verified ABI.
                 let load_ptx = || -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
-                    let module = self.context.load_module(artifact.ptx().into()).w()?;
-                    let func = module.load_function(name).w()?;
+                    let (module, func) = self.load_dkr_image_entry(artifact.ptx().into(), name)?;
                     if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                         eprintln!(
                             "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=ptx ptx_sha256={}",
@@ -434,11 +448,10 @@ impl CudaDevice {
                     }
                     Ok((module, func))
                 };
-                let load_cubin = || -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
-                    let module = self.context.load_module(
-                        cudarc::nvrtc::Ptx::from_binary(image.image.to_vec())
-                    ).w()?;
-                    let func = module.load_function(name).w()?;
+                let load_cubin = |bytes: &[u8]| -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
+                    let (module, func) = self.load_dkr_image_entry(
+                        cudarc::nvrtc::Ptx::from_binary(bytes.to_vec()), name,
+                    )?;
                     if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                         eprintln!(
                             "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
@@ -448,36 +461,29 @@ impl CudaDevice {
                     }
                     Ok((module, func))
                 };
-                match self.dkr_image_mode {
-                    DkrImageMode::Ptx => load_ptx()?,
-                    DkrImageMode::Cubin => load_cubin()?,
-                    DkrImageMode::Auto => match load_cubin() {
-                        Ok(loaded) => loaded,
-                        Err(err) => {
-                            // Only *driver module/function admission* errors
-                            // are recoverable here, before any kernel launch.
-                            // Never switch backend after a CUDA execution fault.
-                            eprintln!(
-                                "DKR_R125_P1_FALLBACK family={} cubin_error={} selected=ptx reason=module_admission_failure",
-                                image.family, err
-                            );
-                            load_ptx()?
-                        }
-                    }
-                }
+                self.dkr_image_mode.load_verified(
+                    Some(image.image),
+                    load_ptx,
+                    load_cubin,
+                    || crate::Error::Msg("qualified default missing attested CUBIN".into()),
+                    |err| eprintln!(
+                        "DKR_R125_P1_FALLBACK family={} cubin_error={} selected=ptx reason=module_admission_failure",
+                        image.family, err
+                    ),
+                )?
             };
             #[cfg(not(feature = "cuda-dkr-qualified-default"))]
             let (module, func) = {
                 #[cfg(feature = "cuda-dkr-cubin-embedded")]
-                let module = {
+                let (module, func) = {
                     let image = self.dkr_s31.as_ref()
                         .and_then(|provider| provider.cubin_for(artifact))
                         .ok_or_else(|| crate::Error::Msg(
                             "verified CUBIN image unavailable; refusing PTX fallback".into()
                         ))?;
-                    let module = self.context.load_module(
-                        cudarc::nvrtc::Ptx::from_binary(image.image.to_vec())
-                    ).w()?;
+                    let (module, func) = self.load_dkr_image_entry(
+                        cudarc::nvrtc::Ptx::from_binary(image.image.to_vec()), name,
+                    )?;
                     if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                         eprintln!(
                             "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
@@ -485,12 +491,11 @@ impl CudaDevice {
                             artifact.key().sha256()
                         );
                     }
-                    module
+                    (module, func)
                 };
                 #[cfg(not(feature = "cuda-dkr-cubin-embedded"))]
-                let module=self.context.load_module(artifact.ptx().into()).w()?;
-                let func=module.load_function(name).w()?;
-                (module,func)
+                let (module, func) = self.load_dkr_image_entry(artifact.ptx().into(), name)?;
+                (module, func)
             };
             let mut functions=HashMap::new();
             functions.insert(name.to_owned(),func.clone());
@@ -691,20 +696,14 @@ impl CudaDevice {
             }
             mode
         };
-        // The decoupled consumer must never execute an incomplete static
-        // legacy implementation when no catalogue was selected. The old
-        // hybrid feature deliberately retains its historical opt-in behavior.
-        // A native-only DKR consumer requires its native catalogue. An
-        // external typed-image consumer may legitimately have only a verified
-        // typed catalogue supplied by Mistral.rs; it must not need native
-        // producer artifacts, Pascal legacy kernels or static recompilation.
-        // Qualified native deployment remains strict even with typed enabled.
-        #[cfg(all(
-            feature = "cuda-dkr-catalog",
-            not(feature = "cuda-dkr-s31"),
-            any(feature = "cuda-dkr-qualified-default", not(feature = "cuda-dkr-typed-image"))
-        ))]
-        if dkr_s31.is_none() {
+        // A transport feature must not silently change deployment policy.
+        // Preserve the existing feature matrix until its aliases are retired.
+        #[cfg(feature = "cuda-dkr-catalog")]
+        if dkr_catalog_requirement::requires_native_catalog(
+            cfg!(feature = "cuda-dkr-s31"),
+            cfg!(feature = "cuda-dkr-qualified-default"),
+            cfg!(feature = "cuda-dkr-typed-image"),
+        ) && dkr_s31.is_none() {
             crate::bail!("native cuda-dkr-catalog requires a verified native catalogue (CANDLE_DKR_S31_DIR or DKR_EMBED_NATIVE_DIR)");
         }
         #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]

@@ -91,38 +91,31 @@ impl CudaDevice {
             function
         } else {
             let load_ptx = || -> Result<(Arc<CudaModule>, CudaFunction)> {
-                let module = self.context.load_module(artifact.ptx().into()).w()?;
-                let function = module.load_function(entry).w()?;
+                let (module, function) = self.load_dkr_image_entry(artifact.ptx().into(), entry)?;
                 if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                     eprintln!("CANDLE_DKR_TYPED_IMAGE_LOADED target=sm{} format=ptx ptx_sha256={}", target, sha);
                 }
                 Ok((module, function))
             };
             let load_cubin = |image: &[u8]| -> Result<(Arc<CudaModule>, CudaFunction)> {
-                let module = self.context.load_module(Ptx::from_binary(image.to_vec())).w()?;
-                let function = module.load_function(entry).w()?;
+                let (module, function) =
+                    self.load_dkr_image_entry(Ptx::from_binary(image.to_vec()), entry)?;
                 if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
                     eprintln!("CANDLE_DKR_TYPED_IMAGE_LOADED target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
                         target, key.1.as_deref().unwrap_or(""), sha);
                 }
                 Ok((module, function))
             };
-            let (module, function) = match self.dkr_image_mode {
-                DkrImageMode::Ptx => load_ptx()?,
-                DkrImageMode::Cubin => load_cubin(usable_cubin.expect("strict typed image checked").0)?,
-                DkrImageMode::Auto => match usable_cubin {
-                    Some((image, _)) => match load_cubin(image) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            // Admission error only, never recovery after execution.
-                            eprintln!("CANDLE_DKR_TYPED_IMAGE_FALLBACK target=sm{} reason=module_admission_failure error={}",
-                                target, error);
-                            load_ptx()?
-                        }
-                    },
-                    None => load_ptx()?,
-                },
-            };
+            let (module, function) = self.dkr_image_mode.load_verified(
+                usable_cubin.map(|(image, _)| image),
+                load_ptx,
+                load_cubin,
+                || crate::Error::Msg("strict DKR typed CUBIN mode requires a verified image for exact GPU SM".into()),
+                |error| eprintln!(
+                    "CANDLE_DKR_TYPED_IMAGE_FALLBACK target=sm{} reason=module_admission_failure error={}",
+                    target, error
+                ),
+            )?;
             cache.insert(key, DkrLoadedModule {
                 module,
                 functions: HashMap::from([(entry.to_owned(), function.clone())]),

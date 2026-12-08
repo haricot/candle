@@ -31,11 +31,39 @@ impl DkrImageMode {
         }
     }
 
+    /// Call only after both sources have been verified by the ABI adapter.
+    /// The loaders include module and entrypoint admission, not execution.
+    pub(super) fn load_verified<T, E>(
+        self,
+        cubin: Option<&[u8]>,
+        load_ptx: impl FnOnce() -> Result<T, E>,
+        load_cubin: impl FnOnce(&[u8]) -> Result<T, E>,
+        missing_cubin: impl FnOnce() -> E,
+        on_fallback: impl FnOnce(&E),
+    ) -> Result<T, E> {
+        match (self, cubin) {
+            (Self::Ptx, _) | (Self::Auto, None) => load_ptx(),
+            (Self::Cubin, Some(image)) => load_cubin(image),
+            (Self::Cubin, None) => Err(missing_cubin()),
+            (Self::Auto, Some(image)) => match load_cubin(image) {
+                Ok(loaded) => Ok(loaded),
+                Err(err) => {
+                    on_fallback(&err);
+                    load_ptx()
+                }
+            },
+        }
+    }
+
     pub(super) fn from_environment() -> crate::Result<Self> {
         let setting = std::env::var_os("CANDLE_DKR_IMAGE_MODE");
-        let parsed = setting.as_deref().map(|s| s.to_str().ok_or_else(|| {
-            crate::Error::Msg("CANDLE_DKR_IMAGE_MODE must be UTF-8".into())
-        })).transpose()?;
+        let parsed = setting
+            .as_deref()
+            .map(|s| {
+                s.to_str()
+                    .ok_or_else(|| crate::Error::Msg("CANDLE_DKR_IMAGE_MODE must be UTF-8".into()))
+            })
+            .transpose()?;
         Self::parse(parsed).map_err(|message| crate::Error::Msg(message.into()))
     }
 }
@@ -45,12 +73,86 @@ mod tests {
     use super::DkrImageMode as Mode;
 
     #[test]
+    fn only_auto_retries_after_cubin_admission_error() {
+        for (mode, binary, binary_result, expected, trace) in [
+            (
+                Mode::Auto,
+                Some(&[1][..]),
+                Ok("cubin"),
+                Ok("cubin"),
+                vec!["cubin"],
+            ),
+            (
+                Mode::Auto,
+                Some(&[1][..]),
+                Err("admission"),
+                Ok("ptx"),
+                vec!["cubin", "fallback", "ptx"],
+            ),
+            (Mode::Auto, None, Err("admission"), Ok("ptx"), vec!["ptx"]),
+            (
+                Mode::Ptx,
+                Some(&[1][..]),
+                Err("admission"),
+                Ok("ptx"),
+                vec!["ptx"],
+            ),
+            (
+                Mode::Cubin,
+                Some(&[1][..]),
+                Err("admission"),
+                Err("admission"),
+                vec!["cubin"],
+            ),
+            (
+                Mode::Cubin,
+                None,
+                Ok("cubin"),
+                Err("missing"),
+                vec!["missing"],
+            ),
+        ] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let actual = mode.load_verified(
+                binary,
+                || {
+                    calls.borrow_mut().push("ptx");
+                    Ok("ptx")
+                },
+                |image| {
+                    assert_eq!(image, &[1]);
+                    calls.borrow_mut().push("cubin");
+                    binary_result
+                },
+                || {
+                    calls.borrow_mut().push("missing");
+                    "missing"
+                },
+                |error| {
+                    assert_eq!(*error, "admission");
+                    calls.borrow_mut().push("fallback");
+                },
+            );
+            assert_eq!(actual, expected);
+            assert_eq!(calls.into_inner(), trace);
+        }
+    }
+
+    #[test]
     fn qualified_default_policy_has_explicit_rollback_only() {
         assert_eq!(Mode::parse(None), Ok(Mode::Auto));
         assert_eq!(Mode::parse(Some("auto")), Ok(Mode::Auto));
         assert_eq!(Mode::parse(Some("cubin")), Ok(Mode::Cubin));
         assert_eq!(Mode::parse(Some("ptx")), Ok(Mode::Ptx));
-        for value in ["", "PTX", "legacy", "filesystem", "disable", "auto ", "none"] {
+        for value in [
+            "",
+            "PTX",
+            "legacy",
+            "filesystem",
+            "disable",
+            "auto ",
+            "none",
+        ] {
             assert!(Mode::parse(Some(value)).is_err(), "{value:?}");
         }
         assert_eq!(Mode::Auto.as_str(), "auto");
