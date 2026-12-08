@@ -159,7 +159,7 @@ __global__ void moe_gemm_gguf_prefill_kernel(
     const size_t expert_w_row_stride_bytes = (size_k / qk) * block_size_bytes;
     const uint8_t* expert_w = weights + (size_t)expert_id * size_n * expert_w_row_stride_bytes;
 
-    extern __shared__ uint8_t smem_bytes[];
+    extern __shared__ __align__(32) uint8_t smem_bytes[];
     
     // 1. A tile: [M_BLK, qk] (dequantized)
     T* A_sh = reinterpret_cast<T*>(smem_bytes);
@@ -240,9 +240,11 @@ __global__ void moe_gemm_gguf_prefill_kernel(
                 int n_local = warpId * ROWS_PER_WARP + row;
                 int n_global = n_base + n_local;
                 if (n_local < N_BLK && n_global < size_n) {
-                    block_q_t* dest_ptr = reinterpret_cast<block_q_t*>(B_quant_sh + n_local * block_size_bytes);
-                    const block_q_t* src_ptr = reinterpret_cast<const block_q_t*>(expert_w + (size_t)n_global * expert_w_row_stride_bytes + k_base_offset_bytes);
-                    *dest_ptr = *src_ptr;
+                    uint8_t* dest = B_quant_sh + n_local * block_size_bytes;
+                    const uint8_t* src = expert_w + (size_t)n_global * expert_w_row_stride_bytes + k_base_offset_bytes;
+                    for (size_t byte = laneId; byte < block_size_bytes; byte += wrap_size) {
+                        dest[byte] = src[byte];
+                    }
                 }
             }
             
@@ -253,11 +255,15 @@ __global__ void moe_gemm_gguf_prefill_kernel(
             for (int row = 0; row < ROWS_PER_WARP; ++row) {
                 int n_local = warpId * ROWS_PER_WARP + row;
                 int n_global = n_base + n_local;
-                if (n_local < N_BLK && n_global < size_n) {
+                T* dequant_ptr = B_sh + n_local * qk;
+                if (n_global < size_n) {
                     const uint8_t* quant_ptr = B_quant_sh + n_local * block_size_bytes;
-                    T* dequant_ptr = B_sh + n_local * qk; // Stride by qk
                     // Dequantize one block using this warp
                     dequantize_block_warp(dequant_ptr, quant_ptr, gguf_dtype);
+                } else {
+                    for (int col = laneId; col < qk; col += wrap_size) {
+                        dequant_ptr[col] = T(0.0f);
+                    }
                 }
             }
 
@@ -266,25 +272,29 @@ __global__ void moe_gemm_gguf_prefill_kernel(
             // Inner WMMA Loop
             // A_sh and B_sh are now dequantized and in shared mem
             // We loop over the K-dim (now `qk`) using the hardware `WMMA_K`
-            #pragma unroll
-            for (int k_tile = 0; k_tile < qk; k_tile += WMMA_K) {
-                fragment<matrix_a, WMMA_M, WMMA_N, WMMA_K, T, row_major> a_frag;
-                fragment<matrix_b, WMMA_M, WMMA_N, WMMA_K, T, col_major> b_frag;
-
-                // Point to the correct 16x16 tile inside the [M_BLK, qk] / [N_BLK, qk] buffers
-                const T* A_sh_ptr = A_sh + (warp_m_idx * WMMA_M * qk) + k_tile;
-                const T* B_sh_ptr = B_sh + (warp_n_idx * WMMA_N * qk) + k_tile;
-
-                load_matrix_sync(a_frag, A_sh_ptr, qk); // Stride is qk
-                load_matrix_sync(b_frag, B_sh_ptr, qk); // Stride is qk
-                
-                mma_sync(c_frag, a_frag, b_frag, c_frag);
+            // Some codecs use 64 dequantization lanes in each y group. Only
+            // the first physical warp in the group owns its WMMA tile.
+            if (laneId < warpSize) {
+                #pragma unroll
+                for (int k_tile = 0; k_tile < qk; k_tile += WMMA_K) {
+                    fragment<matrix_a, WMMA_M, WMMA_N, WMMA_K, T, row_major> a_frag;
+                    fragment<matrix_b, WMMA_M, WMMA_N, WMMA_K, T, col_major> b_frag;
+                    const T* a = A_sh + warp_m_idx * WMMA_M * qk + k_tile;
+                    const T* b = B_sh + warp_n_idx * WMMA_N * qk + k_tile;
+                    load_matrix_sync(a_frag, a, qk);
+                    load_matrix_sync(b_frag, b, qk);
+                    mma_sync(c_frag, a_frag, b_frag, c_frag);
+                }
             }
+            // All warps must finish reading A before the next K block refills it.
+            __syncthreads();
         } // end k_base loop
 
         // Store C_frag to C_sh
         float* C_sh_ptr_warp = C_sh + (warp_m_idx * WMMA_M * N_BLK) + (warp_n_idx * WMMA_N);
-        store_matrix_sync(C_sh_ptr_warp, c_frag, N_BLK, mem_row_major);
+        if (laneId < warpSize) {
+            store_matrix_sync(C_sh_ptr_warp, c_frag, N_BLK, mem_row_major);
+        }
         __syncthreads();
 
         // Cooperative Store to Global

@@ -3,6 +3,8 @@
 pub mod cutile;
 #[cfg(feature = "cuda-dkr-catalog")]
 mod dkr_moe;
+#[cfg(test)]
+mod wmma_benchmark;
 #[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
 mod wmma_ptx;
 #[cfg(all(test, feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]

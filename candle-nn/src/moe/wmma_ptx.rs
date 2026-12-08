@@ -239,36 +239,13 @@ pub(super) fn prefix(
 }
 
 #[cfg(test)]
-#[path = "wmma_benchmark.rs"]
-mod wmma_benchmark;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::moe::wmma_benchmark::{
+        gpu::{compare_warm, first_load, gate_dtypes, sorted_routes},
+        same_output,
+    };
     use half::{bf16, f16};
-
-    fn gate_dtypes(device: &candle::Device) -> Result<Vec<DType>> {
-        use kernels::moe_selection::{compiled_moe_backend, MoeBackend};
-        let (major, minor) = device
-            .as_cuda_device()?
-            .cuda_stream()
-            .context()
-            .compute_capability()
-            .map_err(candle::Error::wrap)?;
-        let cc = major * 10 + minor;
-        if cc < 70 || compiled_moe_backend(0) != Some(MoeBackend::Wmma) {
-            candle::bail!("dense WMMA cutover requires an SM70+ GPU and matching build");
-        }
-        let mut dtypes = vec![DType::F16];
-        if cc >= 80 {
-            if compiled_moe_backend(1) != Some(MoeBackend::Wmma) {
-                candle::bail!("SM80+ cutover must also test BF16; rebuild for this GPU");
-            }
-            dtypes.push(DType::BF16);
-        }
-        eprintln!("WMMA_DENSE_CUTOVER_GPU cc={cc} dtypes={dtypes:?}");
-        Ok(dtypes)
-    }
 
     #[test]
     #[ignore = "requires compatible WMMA hardware and the pilot variable unset"]
@@ -277,30 +254,41 @@ mod tests {
         let device = candle::Device::new_cuda(0)?;
         let pairs = Tensor::from_vec(vec![0u32, 2, 1, 3], 4, &device)?;
         let expert_ids = Tensor::from_vec(vec![0u32, 0, 1, 1], 4, &device)?;
-        let raw_weights = Tensor::from_vec(
-            (0..2 * 33 * 16)
-                .map(|i| (i % 7) as f32 * 0.125)
-                .collect::<Vec<_>>(),
-            (2, 33, 16),
-            &device,
-        )?;
-        for dt in gate_dtypes(&device)? {
+        const K: usize = 24;
+        const N: usize = 33;
+        let w: Vec<f32> = (0..2 * N * K)
+            .map(|i| ((i % 7) as f32 - 3.) * 0.125)
+            .collect();
+        let raw_weights = Tensor::from_slice(&w, (2, N, K), &device)?;
+        let factors = [0.25f32, 1., 0.5, 0.75];
+        for dt in gate_dtypes(&device, &kernels::MOE_WMMA)? {
             let weights = raw_weights.to_dtype(dt)?;
-            for scales in [
-                None,
-                Some(Tensor::from_vec(vec![0.25f32, 1., 0.5, 0.75], 4, &device)?),
-            ] {
-                let rows = if scales.is_some() { 4 } else { 2 };
-                let input = Tensor::from_vec(
-                    (0..rows * 16)
-                        .map(|i| (i % 11) as f32 * 0.0625)
-                        .collect::<Vec<_>>(),
-                    (rows, 16),
-                    &device,
-                )?
-                .to_dtype(dt)?;
+            for weighted in [false, true] {
+                let scales = weighted
+                    .then(|| Tensor::from_slice(&factors, 4, &device))
+                    .transpose()?;
+                let rows = if weighted { 4 } else { 2 };
+                let x: Vec<f32> = (0..rows * K)
+                    .map(|i| ((i % 11) as f32 - 5.) * 0.0625)
+                    .collect();
+                let input = Tensor::from_slice(&x, (rows, K), &device)?.to_dtype(dt)?;
+
+                // These dyadic products and sums are exact in FP32. Round the
+                // CPU result once, independently of both CUDA store paths.
+                let mut expected = Vec::with_capacity(4 * N);
+                for (route, factor) in factors.iter().enumerate() {
+                    let row = if weighted { route } else { route / 2 };
+                    let expert = route % 2;
+                    for col in 0..N {
+                        let base = (expert * N + col) * K;
+                        let dot: f32 = (0..K).map(|j| x[row * K + j] * w[base + j]).sum();
+                        expected.push(if weighted { dot * factor } else { dot });
+                    }
+                }
+                let oracle =
+                    Tensor::from_vec(expected, (4, N), &candle::Device::Cpu)?.to_dtype(dt)?;
                 for is_prefill in [false, true] {
-                    let expected = super::super::moe_gemm(
+                    let legacy = super::super::moe_gemm(
                         &input,
                         &weights,
                         &scales,
@@ -330,16 +318,9 @@ mod tests {
                             is_prefill,
                         )?
                     };
-                    assert_eq!(
-                        actual
-                            .to_dtype(DType::F32)?
-                            .flatten_all()?
-                            .to_vec1::<f32>()?,
-                        expected
-                            .to_dtype(DType::F32)?
-                            .flatten_all()?
-                            .to_vec1::<f32>()?,
-                    );
+                    let label = format!("dense {dt:?} prefill={is_prefill} weighted={weighted}");
+                    same_output(&label, &oracle, &legacy)?;
+                    same_output(&label, &legacy, &actual)?;
                 }
             }
         }
@@ -382,7 +363,7 @@ mod tests {
     fn wmma_dense_prefill_sparse_large_expert_set() -> Result<()> {
         assert!(std::env::var_os(super::super::DENSE_WMMA_PILOT).is_none());
         let device = candle::Device::new_cuda(0)?;
-        gate_dtypes(&device)?;
+        gate_dtypes(&device, &kernels::MOE_WMMA)?;
         let input = Tensor::from_vec(
             (0..32).map(|i| (i % 7) as f32 * 0.125).collect::<Vec<_>>(),
             (2, 16),
@@ -404,57 +385,23 @@ mod tests {
     #[test]
     #[ignore = "timing gate: needs an idle WMMA GPU and the pilot variable unset"]
     fn wmma_dense_cutover_latency() -> Result<()> {
-        use super::wmma_benchmark::{percentile_sorted, slowdown_p_value, MAX_P95_RATIO};
-        use std::time::{Duration, Instant};
         assert!(std::env::var_os(super::super::DENSE_WMMA_PILOT).is_none());
         let device = candle::Device::new_cuda(0)?;
-        let dtypes = gate_dtypes(&device)?;
-
-        // An empty Candle module cache, not a claim that the driver's
-        // persistent JIT cache is cold. Exclude these loads from warm samples.
-        let first = {
-            let cold = candle::Device::new_cuda(0)?;
-            cold.synchronize()?;
-            let start = Instant::now();
-            let entry = cold
-                .as_cuda_device()?
-                .get_or_load_func("candle_wmma_decode_count", &kernels::MOE_WMMA)?;
-            let elapsed = start.elapsed();
-            std::hint::black_box(entry);
-            elapsed
-        };
-        eprintln!("WMMA_DENSE_COLD candle_cache=empty driver_cache=uncontrolled module_first_entry_us={:.2}",
-            first.as_secs_f64() * 1e6);
-
-        fn sample(device: &candle::Device, f: &dyn Fn() -> Result<Tensor>) -> Result<Duration> {
-            device.synchronize()?;
-            let start = Instant::now();
-            let output = f()?;
-            device.synchronize()?;
-            let elapsed = start.elapsed();
-            std::hint::black_box(output);
-            Ok(elapsed)
-        }
+        let dtypes = gate_dtypes(&device, &kernels::MOE_WMMA)?;
+        first_load(&kernels::MOE_WMMA, "candle_wmma_decode_count")?;
 
         const E: usize = 32;
         const N: usize = 256;
         const K: usize = 256;
         const TOPK: usize = 2;
-        const SAMPLES: usize = 100;
+        let shapes = [(1, false), (16, false), (64, true), (256, true)];
+        let cases = dtypes.len() * shapes.len();
         let mut within_budget = true;
-        // Correct for the four warm shapes evaluated per supported dtype.
-        let alpha = 0.05 / (dtypes.len() * 4) as f64;
         for dt in dtypes {
             let weights = Tensor::ones((E, N, K), dt, &device)?;
-            for (tokens, is_prefill) in [(1, false), (16, false), (64, true), (256, true)] {
+            for (tokens, is_prefill) in shapes {
                 let input = Tensor::ones((tokens, K), dt, &device)?;
-                let mut routed: Vec<(u32, u32)> = (0..tokens * TOPK)
-                    .map(|pair| ((pair % E) as u32, pair as u32))
-                    .collect();
-                routed.sort_unstable();
-                let (experts, pairs): (Vec<u32>, Vec<u32>) = routed.into_iter().unzip();
-                let experts = Tensor::from_vec(experts, tokens * TOPK, &device)?;
-                let pairs = Tensor::from_vec(pairs, tokens * TOPK, &device)?;
+                let (experts, pairs) = sorted_routes(&device, tokens, E, TOPK)?;
                 let legacy = || {
                     super::super::moe_gemm(
                         &input, &weights, &None, &pairs, &experts, TOPK, is_prefill,
@@ -467,38 +414,9 @@ mod tests {
                         launch::<bf16>(&input, &weights, &None, &pairs, &experts, TOPK, is_prefill)
                     }
                 };
-                for _ in 0..10 {
-                    sample(&device, &legacy)?;
-                    sample(&device, &ptx)?;
-                }
-                let mut before = Vec::with_capacity(SAMPLES);
-                let mut after = Vec::with_capacity(SAMPLES);
-                for i in 0..SAMPLES {
-                    if i % 2 == 0 {
-                        before.push(sample(&device, &legacy)?);
-                        after.push(sample(&device, &ptx)?);
-                    } else {
-                        after.push(sample(&device, &ptx)?);
-                        before.push(sample(&device, &legacy)?);
-                    }
-                }
-                let p = slowdown_p_value(&before, &after);
-                before.sort_unstable();
-                after.sort_unstable();
-                let (p50_before, p50_after) = (
-                    percentile_sorted(&before, 50),
-                    percentile_sorted(&after, 50),
-                );
-                let (p95_before, p95_after) = (
-                    percentile_sorted(&before, 95),
-                    percentile_sorted(&after, 95),
-                );
-                let p95_ratio = p95_after.as_secs_f64() / p95_before.as_secs_f64();
-                let median_slower = p50_after > p50_before && p < alpha;
-                eprintln!("WMMA_DENSE_WARM dtype={dt:?} prefill={is_prefill} tokens={tokens} legacy_p50_us={:.2} ptx_p50_us={:.2} legacy_p95_us={:.2} ptx_p95_us={:.2} p95_ratio={p95_ratio:.4} paired_p={p:.6} alpha={alpha:.6}",
-                    p50_before.as_secs_f64() * 1e6, p50_after.as_secs_f64() * 1e6,
-                    p95_before.as_secs_f64() * 1e6, p95_after.as_secs_f64() * 1e6);
-                within_budget &= p95_ratio <= MAX_P95_RATIO && !median_slower;
+                let label =
+                    format!("WMMA_DENSE_WARM dtype={dt:?} prefill={is_prefill} tokens={tokens}");
+                within_budget &= compare_warm(&device, &label, cases, legacy, ptx)?;
             }
         }
         assert!(

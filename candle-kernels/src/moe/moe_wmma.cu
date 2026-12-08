@@ -97,7 +97,7 @@ __global__ void moe_gemm_grouped_kernel(
 
     const T* expert_w = weights + (size_t)expert_id * (size_t)size_n * (size_t)size_k;
 
-    extern __shared__ uint8_t smem_bytes[];
+    extern __shared__ __align__(32) uint8_t smem_bytes[];
     
     // A tile: [M_BLK, K_BLK] (row-major)
     T* A_sh = reinterpret_cast<T*>(smem_bytes);

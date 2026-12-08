@@ -78,7 +78,9 @@ supported destination for U2.
 
 **Promotion gate.** With the pilot switch unset, run the tests below on SM70
 (FP16) and SM80+ (FP16 and BF16), using a build for the respective architecture.
-The dense outputs and GPU prefix offsets must match their oracles exactly.
+Compare the dense output bits against the static launcher and a CPU reference
+with exactly representable inputs, signed dot products and a single final
+FP16/BF16 rounding. Check the GPU prefix offsets against an integer CPU scan.
 On an idle device, measure first module/entry admission with an empty Candle
 cache separately (the driver JIT cache is not controlled by this test). For
 warm launches in both phases, there must be no statistically detectable P50
@@ -90,7 +92,7 @@ perform at least as well as the reference. Keep the GPU/toolkit, build
 revision and per-shape results with the promotion commit.
 
 ```sh
-cargo test -p candle-nn --features cuda --lib wmma_dense_ -- --ignored --nocapture --test-threads=1
+cargo test --release -p candle-nn --features cuda --lib wmma_dense_ -- --ignored --nocapture --test-threads=1
 ```
 
 **When the gate passes:** switch dense WMMA to the driver path and remove
@@ -119,12 +121,26 @@ Relocation does not requalify it for another architecture.
 
 ### GGUF WMMA prefill candidate
 
-The modern WMMA GGUF PTX entries cover Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K. The same driver cache and device-side
-prefix handling are exercised by the paired test below. No new runtime
-selector was added, and the conventional launch remains the production
-control until physical parity/performance is known. The separate Pascal
-DP4A catalogue is not replaced by this path.
+The GGUF prefill tests exercise Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K.
+They compare the FP32 output bits across multiple quantization blocks, a
+partial output tile, and weighted and unweighted routes. A separate Q8_0 case
+checks each launcher against an exactly representable CPU projection. Both timed paths
+start from FP32 activations and include the cast to FP16 or BF16.
+Each codec and dtype is timed at 32 and 128 tokens with the paired P50 and
+3% warm P95 criteria above. Dense and GGUF are evaluated separately.
+The static GGUF launcher remains the production reference pending GPU results.
+The static and PTX timings compare launch paths within one revision. Keep a
+baseline timing from the previous revision when assessing a shared kernel change.
 
 ```sh
-cargo test -p candle-nn --features cuda --lib wmma_gguf_prefill_matches_legacy -- --ignored
+cargo test --release -p candle-nn --features cuda --lib wmma_gguf_prefill_ -- --ignored --nocapture --test-threads=1
+```
+
+To collect both sets on one idle target, run the following in the checkout
+with `CANDLE_MOE_DENSE_WMMA` unset. Keep the output from each machine with the
+revision. The tests check the compiled PTX target against the physical device.
+
+```sh
+git rev-parse HEAD && nvcc --version && nvidia-smi --query-gpu=name,driver_version --format=csv &&
+  cargo test --release -p candle-nn --features cuda --lib moe::wmma_ -- --ignored --nocapture --test-threads=1
 ```

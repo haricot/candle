@@ -1,5 +1,9 @@
 //! Qualification of the dynamically loaded GGUF WMMA prefill path. The
 //! static production control is kept until this passes on actual hardware.
+use super::wmma_benchmark::{
+    gpu::{compare_warm, first_load, gate_dtypes, sorted_routes},
+    same_output,
+};
 use super::wmma_ptx::{prefix, view};
 use candle::cuda_backend::cudarc::driver::{DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg};
 use candle::cuda_backend::{kernels, CudaDType};
@@ -157,73 +161,165 @@ fn launch<T: CudaDType + DeviceRepr>(
     ))
 }
 
+const CODECS: [GgmlDType; 6] = [
+    GgmlDType::Q8_0,
+    GgmlDType::Q4K,
+    GgmlDType::Q2K,
+    GgmlDType::Q3K,
+    GgmlDType::Q5K,
+    GgmlDType::Q6K,
+];
+
+fn weights(kind: GgmlDType, e: usize, n: usize, k: usize, device: &Device) -> Result<QTensor> {
+    let w = Tensor::from_vec(
+        (0..e * n * k)
+            .map(|i| (i % 19) as f32 * 0.125 - 1.)
+            .collect::<Vec<_>>(),
+        (e, n, k),
+        &Device::Cpu,
+    )?;
+    QTensor::quantize_onto(&w, kind, device)
+}
+
+// Both paths accept the same FP32 activations and include the input cast.
+fn candidate(
+    input: &Tensor,
+    weights: &QTensor,
+    scales: &Option<Tensor>,
+    pairs: &Tensor,
+    experts: &Tensor,
+    topk: usize,
+    ty: DType,
+) -> Result<Tensor> {
+    let input = input.to_dtype(ty)?;
+    match ty {
+        DType::F16 => launch::<f16>(&input, weights, scales, pairs, experts, topk),
+        DType::BF16 => launch::<bf16>(&input, weights, scales, pairs, experts, topk),
+        _ => candle::bail!("GGUF WMMA prefill requires FP16/BF16"),
+    }
+}
+
 #[test]
 #[ignore = "requires physical SM70+ with a matching WMMA CUDA build"]
 fn wmma_gguf_prefill_matches_legacy() -> Result<()> {
     let device = Device::new_cuda(0)?;
-    let (major, minor) = device
-        .as_cuda_device()?
-        .cuda_stream()
-        .context()
-        .compute_capability()
-        .map_err(candle::Error::wrap)?;
-    let cc = major * 10 + minor;
-    if cc < 70
-        || kernels::MOE_WMMA_GGUF.static_ptx().is_none()
-        || (cc >= 80 && kernels::moe_selection::compiled_moe_backend(1).is_none())
-    {
-        candle::bail!("GGUF parity requires WMMA hardware and a matching build");
-    }
-    let pairs = Tensor::from_vec(vec![0u32, 2, 1, 3], 4, &device)?;
-    let experts = Tensor::from_vec(vec![0u32, 0, 1, 1], 4, &device)?;
-    for kind in [
-        GgmlDType::Q8_0,
-        GgmlDType::Q4K,
-        GgmlDType::Q2K,
-        GgmlDType::Q3K,
-        GgmlDType::Q5K,
-        GgmlDType::Q6K,
-    ] {
-        let k = kind.block_size();
-        let weights = Tensor::from_vec(
-            (0..2 * 33 * k)
-                .map(|i| (i % 19) as f32 * 0.125 - 1.)
-                .collect::<Vec<_>>(),
-            (2, 33, k),
-            &Device::Cpu,
-        )?;
-        let weights = QTensor::quantize_onto(&weights, kind, &device)?;
-        for ty in [DType::F16, DType::BF16] {
-            if ty == DType::BF16 && cc < 80 {
-                continue;
-            }
-            for scales in [
-                None,
-                Some(Tensor::from_vec(vec![0.25f32, 1., 0.5, 0.75], 4, &device)?),
-            ] {
-                let m = if scales.is_some() { 4 } else { 2 };
+    let dtypes = gate_dtypes(&device, &kernels::MOE_WMMA_GGUF)?;
+    // Cross both a 32-row tile boundary and a quantization-block boundary.
+    const TOKENS: usize = 35;
+    const TOPK: usize = 2;
+    let routes = TOKENS * TOPK;
+    let (experts, pairs) = sorted_routes(&device, TOKENS, 2, TOPK)?;
+    for kind in CODECS {
+        let k = 2 * kind.block_size();
+        let weights = weights(kind, 2, 33, k, &device)?;
+        for &ty in &dtypes {
+            for weighted in [false, true] {
+                let scales = weighted
+                    .then(|| {
+                        Tensor::from_vec(
+                            (0..routes).map(|i| (i % 4 + 1) as f32 * 0.25).collect(),
+                            routes,
+                            &device,
+                        )
+                    })
+                    .transpose()?;
+                let m = if weighted { routes } else { TOKENS };
                 let input = Tensor::from_vec(
                     (0..m * k)
-                        .map(|i| (i % 13) as f32 * 0.0625)
+                        .map(|i| ((i % 13) as f32 - 6.) * 0.0625)
                         .collect::<Vec<_>>(),
                     (m, k),
                     &device,
                 )?;
-                let legacy =
-                    super::moe_gemm_gguf(&input, &weights, &scales, &pairs, &experts, 2, true, ty)?;
-                let input = input.to_dtype(ty)?;
-                let candidate = match ty {
-                    DType::F16 => launch::<f16>(&input, &weights, &scales, &pairs, &experts, 2)?,
-                    DType::BF16 => launch::<bf16>(&input, &weights, &scales, &pairs, &experts, 2)?,
-                    _ => unreachable!(),
-                };
-                assert_eq!(
-                    legacy.flatten_all()?.to_vec1::<f32>()?,
-                    candidate.flatten_all()?.to_vec1::<f32>()?,
-                    "{kind:?} {ty:?}"
-                );
+                let legacy = super::moe_gemm_gguf(
+                    &input, &weights, &scales, &pairs, &experts, TOPK, true, ty,
+                )?;
+                let ptx = candidate(&input, &weights, &scales, &pairs, &experts, TOPK, ty)?;
+                same_output(
+                    &format!("{kind:?} {ty:?} weighted={weighted}"),
+                    &legacy,
+                    &ptx,
+                )?;
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires physical SM70+ with a matching WMMA CUDA build"]
+fn wmma_gguf_prefill_q8_known_projection() -> Result<()> {
+    let device = Device::new_cuda(0)?;
+    let dtypes = gate_dtypes(&device, &kernels::MOE_WMMA_GGUF)?;
+    const K: usize = 64;
+    const N: usize = 33;
+    const M: usize = 35;
+    // Two Q8_0 blocks per weight row. A maximum of 127 sets both scales
+    // to one. The input reads only coefficients 1 and 33.
+    let mut w = vec![0f32; N * K];
+    for (col, row) in w.chunks_exact_mut(K).enumerate() {
+        row[0] = 127.;
+        row[1] = col as f32 - 16.;
+        row[32] = 127.;
+        row[33] = -2.;
+    }
+    let w = Tensor::from_vec(w, (1, N, K), &Device::Cpu)?;
+    let w = QTensor::quantize_onto(&w, GgmlDType::Q8_0, &device)?;
+    let mut x = vec![0f32; M * K];
+    let mut expected = Vec::with_capacity(M * N);
+    for (token, row) in x.chunks_exact_mut(K).enumerate() {
+        row[1] = (token + 1) as f32;
+        row[33] = 0.5;
+        expected.extend((0..N).map(|col| row[1] * (col as f32 - 16.) - 1.));
+    }
+    let input = Tensor::from_vec(x, (M, K), &device)?;
+    let oracle = Tensor::from_vec(expected, (M, N), &Device::Cpu)?;
+    let (experts, pairs) = sorted_routes(&device, M, 1, 1)?;
+    for ty in dtypes {
+        let legacy = super::moe_gemm_gguf(&input, &w, &None, &pairs, &experts, 1, true, ty)?;
+        let ptx = candidate(&input, &w, &None, &pairs, &experts, 1, ty)?;
+        same_output("Q8_0 reference vs CPU", &oracle, &legacy)?;
+        same_output("Q8_0 PTX vs CPU", &oracle, &ptx)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "timing gate: needs an idle WMMA GPU with a matching build"]
+fn wmma_gguf_prefill_latency() -> Result<()> {
+    let device = Device::new_cuda(0)?;
+    let dtypes = gate_dtypes(&device, &kernels::MOE_WMMA_GGUF)?;
+    first_load(&kernels::MOE_WMMA_GGUF, "candle_gguf_wmma_q8_0_f16")?;
+    const E: usize = 8;
+    const K: usize = 512;
+    const TOPK: usize = 2;
+    let shapes = [32, 128];
+    let cases = CODECS.len() * dtypes.len() * shapes.len();
+    let mut within_budget = true;
+    for kind in CODECS {
+        let weights = weights(kind, E, 128, K, &device)?;
+        for &ty in &dtypes {
+            for tokens in shapes {
+                let (experts, pairs) = sorted_routes(&device, tokens, E, TOPK)?;
+                let input = Tensor::ones((tokens, K), DType::F32, &device)?;
+                let label = format!("WMMA_GGUF_WARM codec={kind:?} dtype={ty:?} tokens={tokens}");
+                within_budget &= compare_warm(
+                    &device,
+                    &label,
+                    cases,
+                    || {
+                        super::moe_gemm_gguf(
+                            &input, &weights, &None, &pairs, &experts, TOPK, true, ty,
+                        )
+                    },
+                    || candidate(&input, &weights, &None, &pairs, &experts, TOPK, ty),
+                )?;
+            }
+        }
+    }
+    assert!(
+        within_budget,
+        "GGUF WMMA prefill regressed at P50 or exceeded the 3% warm P95 gate"
+    );
     Ok(())
 }

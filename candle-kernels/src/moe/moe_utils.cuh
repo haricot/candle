@@ -174,21 +174,8 @@ static void calculate_expert_offsets_light(
 
 namespace vllm_rs {
 
-inline __device__ uint16_t float_to_half(float f) {
-  union {
-    uint32_t u32;
-    uint16_t u16[2];
-  } tmp;
-#ifndef USE_ROCM
-  asm volatile("cvt.rn.f16.f32 %0, %1;\n" : "=h"(tmp.u16[0]) : "f"(f));
-#else
-  asm volatile("v_cvt_f16_f32 %0, %1;\n" : "=v"(tmp.u32) : "v"(f));
-#endif
-  return tmp.u16[0];
-}
-
 inline __device__ void from_float(half& dst, float src) {
-  dst = static_cast<half>(float_to_half(src));
+  dst = __float2half_rn(src);
 }
 
 inline __device__ void from_float(__nv_bfloat16& dst, float src) {
