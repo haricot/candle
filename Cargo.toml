@@ -2,6 +2,7 @@
 members = [
     "candle-core",
     "candle-kernel-catalog",
+    "candle-kernel-telemetry",
     "candle-datasets",
     "candle-examples",
     "candle-nn",

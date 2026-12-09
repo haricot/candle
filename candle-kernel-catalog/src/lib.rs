@@ -8,6 +8,7 @@ pub mod routed_recipe;
 pub mod mmq_recipe;
 pub mod native_admission;
 mod registry;
-pub mod telemetry;
+#[cfg(feature = "telemetry")]
+pub use candle_kernel_telemetry as telemetry;
 
 pub use registry::*;

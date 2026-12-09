@@ -32,5 +32,6 @@ accelerate = ["dep:accelerate-src", "candle/accelerate"]
 cuda = ["candle/cuda"]
 # Select the same catalogue transport for core and neural-network operations.
 cuda-kernel-catalog = ["cuda", "candle-nn/cuda-kernel-catalog"]
+cuda-kernel-telemetry = ["cuda", "candle-nn/cuda-kernel-telemetry"]
 mkl = ["dep:intel-mkl-src", "candle/mkl"]
 onnx = ["dep:candle-onnx"]

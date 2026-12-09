@@ -13,6 +13,8 @@ NN = "candle-nn"
 KERNELS = "candle-kernels"
 CATALOG = "candle-kernel-catalog"
 CANONICAL = "cuda-kernel-catalog"
+TELEMETRY = "cuda-kernel-telemetry"
+RECORDER = "candle-kernel-telemetry"
 WRAPPERS = ("candle-transformers", "candle-pyo3")
 
 
@@ -57,7 +59,8 @@ def reject(graph, package, *forbidden):
 def classic(graph):
     expect(graph, CORE, "cuda")
     assert KERNELS in graph
-    reject(graph, CORE, CANONICAL)
+    reject(graph, CORE, CANONICAL, TELEMETRY)
+    assert RECORDER not in graph
     reject(graph, KERNELS, CANONICAL)
 
 
@@ -70,12 +73,22 @@ def catalog(graph):
 def main():
     for package in (CORE, NN, *WRAPPERS):
         cpu = resolved(package)
-        reject(cpu, CORE, "cuda", CANONICAL)
-        cuda_packages = {KERNELS, CATALOG} & cpu.keys()
+        reject(cpu, CORE, "cuda", CANONICAL, TELEMETRY)
+        cuda_packages = {KERNELS, CATALOG, RECORDER} & cpu.keys()
         assert not cuda_packages, (package, "CPU build pulled in CUDA dependencies", cuda_packages)
         classic(resolved(package, "cuda"))
         feature_graph = resolved(package, CANONICAL)
         catalog(feature_graph)
+        assert RECORDER not in feature_graph, (package, "catalogue build pulled in telemetry")
+        standalone = resolved(package, TELEMETRY)
+        expect(standalone, CORE, "cuda", TELEMETRY)
+        reject(standalone, CORE, CANONICAL)
+        assert RECORDER in standalone
+        combined = resolved(package, f"{CANONICAL},{TELEMETRY}")
+        catalog(combined)
+        expect(combined, CORE, TELEMETRY)
+        expect(combined, CATALOG, "telemetry")
+        assert RECORDER in combined
         expect(feature_graph, package, CANONICAL)
         if package != CORE:
             expect(feature_graph, NN, CANONICAL)
@@ -89,7 +102,7 @@ def main():
         retired = [f for f in pkg["features"] if f.startswith(("cuda-dkr-", "cuda-legacy-"))]
         assert not retired, (pkg["name"], retired)
 
-    print("Candle CUDA feature graph: CPU, classic and single catalogue feature passed")
+    print("Candle CUDA feature graph: CPU, classic, catalogue and opt-in telemetry passed")
 
 
 if __name__ == "__main__":

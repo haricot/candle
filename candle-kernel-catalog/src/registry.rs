@@ -289,18 +289,25 @@ impl<K: Eq, P, const N: usize> PlanCache<K, P, N> {
         prepare: impl FnOnce() -> Result<P, E>,
         launch: impl FnOnce(&P) -> Result<T, E>,
     ) -> Result<T, E> {
+        #[cfg(feature = "telemetry")]
         use crate::telemetry::{self, Event};
+        #[cfg(not(feature = "telemetry"))]
+        let _ = (abi, operation);
+        #[cfg(feature = "telemetry")]
         let evidence = telemetry::handle(abi, operation, "", "", 0);
         assert!(N > 0, "zero kernel plan cache capacity");
         if self.entries.front().is_none_or(|(k, _)| k != &key) {
             let entry = if let Some(i) = self.entries.iter().position(|(k, _)| k == &key) {
+                #[cfg(feature = "telemetry")]
                 evidence.record(Event::PlanHit);
                 self.entries.remove(i).expect("existing plan")
             } else {
+                #[cfg(feature = "telemetry")]
                 evidence.record(Event::PlanMiss);
                 match prepare() {
                     Ok(p) => (key, p),
                     Err(e) => {
+                        #[cfg(feature = "telemetry")]
                         evidence.record(Event::PrepareError);
                         return Err(e);
                     }
@@ -309,9 +316,11 @@ impl<K: Eq, P, const N: usize> PlanCache<K, P, N> {
             self.entries.push_front(entry);
             if self.entries.len() > N {
                 self.entries.pop_back();
+                #[cfg(feature = "telemetry")]
                 evidence.record(Event::PlanEvicted);
             }
         } else {
+            #[cfg(feature = "telemetry")]
             evidence.record(Event::PlanHit);
         }
         launch(&self.entries.front().expect("resident plan").1)

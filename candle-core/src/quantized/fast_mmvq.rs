@@ -215,7 +215,6 @@ fn try_catalogue_launch(
     unsafe {
         q.launch(qcfg).w()?;
     }
-    quant.record_submission();
     let mut m = mat.builder();
     m.arg(&weight)
         .arg(&scratch)
@@ -227,7 +226,6 @@ fn try_catalogue_launch(
     unsafe {
         m.launch(mcfg).w()?;
     }
-    mat.record_submission();
     Ok(true)
 }
 

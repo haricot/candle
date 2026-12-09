@@ -46,9 +46,6 @@ pub(super) fn family(index: usize) -> Option<&'static str> {
 impl ExternalModules {
     pub(super) fn from_env(context: &CudaContext) -> Result<Self> {
         let started = std::time::Instant::now();
-        if std::env::var_os("CANDLE_DKR_S31_DIR").is_some() {
-            crate::bail!("CANDLE_DKR_S31_DIR is no longer supported; convert the bundle and use {CATALOG_DIR}");
-        }
         let root = std::env::var_os(CATALOG_DIR);
         let trace = std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some();
         let (source, catalogue) = if let Some(index) = embedded::INDEX {

@@ -140,19 +140,19 @@ pub(super) fn simt(
     let (op, og) = offsets.device_ptr_mut(&stream);
     let (yp, yg) = out.device_ptr_mut(&stream);
     let (ei, ti, mi, ni, ki) = (e as i32, topk as i32, m as i32, n as i32, k as i32);
-    let mut b = stream.launch_builder(&count);
+    let mut b = count.builder();
     b.arg(&ep).arg(&cp).arg(&mi);
     unsafe {
         b.launch(count_cfg).w()?;
     }
-    count.record_submission();
-    let mut b = stream.launch_builder(&scan);
+
+    let mut b = scan.builder();
     b.arg(&cp).arg(&op).arg(&ei);
     unsafe {
         b.launch(scan_cfg).w()?;
     }
-    scan.record_submission();
-    let mut b = stream.launch_builder(&gemm);
+
+    let mut b = gemm.builder();
     b.arg(&ip)
         .arg(&wp)
         .arg(&sp)
@@ -167,7 +167,6 @@ pub(super) fn simt(
     unsafe {
         b.launch(gemm_cfg).w()?;
     }
-    gemm.record_submission();
     drop((ig, wg, sg, eg, rg, cg, og, yg));
     result(out, dev, m, n)
 }
@@ -230,13 +229,13 @@ pub(super) fn gguf(
         k as i32,
         padded as i32,
     );
-    let mut b = stream.launch_builder(&quant);
+    let mut b = quant.builder();
     b.arg(&ip).arg(&qp).arg(&ki).arg(&pi);
     unsafe {
         b.launch(quant_cfg).w()?;
     }
-    quant.record_submission();
-    let mut b = stream.launch_builder(&gemm);
+
+    let mut b = gemm.builder();
     b.arg(&wp)
         .arg(&qp)
         .arg(&sp)
@@ -252,7 +251,6 @@ pub(super) fn gguf(
     unsafe {
         b.launch(gemm_cfg).w()?;
     }
-    gemm.record_submission();
     drop((ig, sg, eg, wg, rg, qg, yg));
     result(out, dev, m, n)
 }

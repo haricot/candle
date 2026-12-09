@@ -97,7 +97,6 @@ impl Nvfp4Native {
         b.arg(&ki);
         b.arg(&bi);
         unsafe { b.launch(cfg) }.w()?;
-        func.record_submission();
         Ok(out)
     }
     pub fn quantize_a16_to_q8(
@@ -122,7 +121,6 @@ impl Nvfp4Native {
         b.arg(&f32buf);
         b.arg(&total);
         unsafe { b.launch(cfg) }.w()?;
-        func.record_submission();
         let padded = shape.padded_k;
         let q8 = self.device.alloc_zeros::<u8>(shape.q8_bytes)?;
         let plan = self
@@ -142,7 +140,6 @@ impl Nvfp4Native {
         qb.arg(&ki);
         qb.arg(&pi);
         unsafe { qb.launch(qc) }.w()?;
-        qfunc.record_submission();
         Ok(q8)
     }
     pub fn forward_q8(
@@ -193,7 +190,6 @@ impl Nvfp4Native {
         b.arg(&pi);
         b.arg(&di);
         unsafe { b.launch(cfg) }.w()?;
-        func.record_submission();
         Ok(out)
     }
     pub fn forward_w4a8(

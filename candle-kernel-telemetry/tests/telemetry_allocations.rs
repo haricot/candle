@@ -1,4 +1,4 @@
-use candle_kernel_catalog::telemetry::{Event, Recorder};
+use candle_kernel_telemetry::{Event, Recorder};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -51,4 +51,20 @@ fn existing_telemetry_rows_allocate_only_on_insertion() {
     assert!(cold > 0);
     assert_eq!(warm, 0);
     assert!(recorder.snapshot_json().contains("\"submitted\":1025"));
+}
+
+#[test]
+fn failed_launch_does_not_count_as_submitted() {
+    let recorder = Recorder::default();
+    let handle = recorder.handle("cuda", "example", "test", "", 0);
+    assert_eq!(
+        handle.submission_result::<(), _>(Err("failed")),
+        Err("failed")
+    );
+    assert_eq!(handle.submission_result::<_, &str>(Ok(42)), Ok(42));
+    assert_eq!(
+        handle.submission_result::<(), _>(Err("retry")),
+        Err("retry")
+    );
+    assert!(recorder.snapshot_json().contains("\"submitted\":1"));
 }

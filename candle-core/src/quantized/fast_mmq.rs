@@ -353,7 +353,6 @@ mod external {
                 key,
                 || prepare(dev, key),
                 |p| {
-                    let stream = dev.cuda_stream();
                     let null = 0u64;
                     let zero64 = 0i64;
                     let k64 = k as i64;
@@ -361,7 +360,7 @@ mod external {
                     let batch32 = batch as i32;
                     let one = 1i32;
                     let zero = 0i32;
-                    let mut q = stream.launch_builder(&p.quant);
+                    let mut q = p.quant.builder();
                     // Original quantize_mmq_q8_1 native ABI (five i64, two i32).
                     q.arg(&rhs)
                         .arg(&null)
@@ -376,11 +375,10 @@ mod external {
                     unsafe {
                         q.launch(p.qcfg.clone()).w()?;
                     }
-                    p.quant.record_submission();
                     let k32 = k as i32;
                     let rows32 = rows as i32;
                     let stride = (k / qk_for(dtype)) as i32;
-                    let mut m = stream.launch_builder(&p.mat);
+                    let mut m = p.mat.builder();
                     // Exact original dense MMQ ABI; no MoE ids, no Stream-K/fixup.
                     m.arg(&weight)
                         .arg(&scratch)
@@ -408,7 +406,6 @@ mod external {
                     unsafe {
                         m.launch(p.mcfg.clone()).w()?;
                     }
-                    p.mat.record_submission();
                     Ok(())
                 },
             )
@@ -618,15 +615,15 @@ pub fn try_fwd(
                     launch(0)?;
                 }
 
-                #[cfg(feature = "cuda-kernel-catalog")]
-                candle_kernel_catalog::telemetry::handle(
-                    candle_kernel_catalog::NATIVE_ABI,
+                #[cfg(feature = "cuda-kernel-telemetry")]
+                candle_kernel_telemetry::handle(
+                    "candle.cuda.static",
                     "fast_mmq",
                     "static_ffi",
                     "",
                     0,
                 )
-                .record(candle_kernel_catalog::telemetry::Event::FallbackSelected);
+                .record(candle_kernel_telemetry::Event::FallbackSelected);
                 Ok(())
             }
         },

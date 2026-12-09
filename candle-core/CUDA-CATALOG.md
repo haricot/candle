@@ -11,6 +11,17 @@ during the Cargo build to make a sealed copy; a sealed binary rejects runtime
 redirection. There is no implicit fallback for an absent index, an unknown ABI,
 a mismatched device target or invalid image metadata.
 
+## Optional telemetry
+
+`cuda-kernel-telemetry` is separate from the catalogue feature and off by
+default. Enable it with either producer, then set
+`CANDLE_CUDA_KERNEL_TELEMETRY=1` for built-in or catalogue launch counters.
+Without the feature the ordinary CUDA launch builder is used directly:
+the recorder dependency and launch instrumentation are compiled out.
+Counters record successful submissions through the Candle CUDA launch
+builder, not CUDA execution completion. Direct C-FFI calls, raw driver
+launches and CUDA graph replays are outside this scope.
+
 ## Producer/consumer contract
 
 The mandatory `native-catalog.json` declares schema
@@ -33,36 +44,28 @@ authenticating the producer.
   If a launch script still sets `CANDLE_DKR_IMAGE_MODE`, replace it rather
   than unsetting it silently: Candle rejects that variable to preserve strict
   CUBIN deployments. Use `CANDLE_CUDA_KERNEL_CATALOG_TRACE=1` for admission
-  diagnostics and `CANDLE_CUDA_KERNEL_TELEMETRY=1` for kernel counters.
+  diagnostics.
 
-### Migrating a V1 deployment
-
-Run [the offline V1 converter](https://github.com/haricot/candle/tree/7e32714555bfa56414bb66ad2b90ea8728dcd02f/tools/dkr-s31-builder#convert-existing-v1-bundles-for-the-generic-consumer)
-from the separate tooling branch into a fresh output directory. It verifies
-the old index or the original indexless packages and the supplied CUBIN and
-companion receipts. It copies image bytes unchanged and writes the new
-metadata, including the original launch policy. It never runs NVCC or ptxas.
-Candle does not read the V1 format, `CANDLE_DKR_S31_DIR` or the separate
-`DKR_EMBED_*` paths. Point Candle only at the converted directory:
+### Compile-only validation
 
 ```sh
-CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR=/absolute/path/to/converted \
+CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR=/absolute/path/to/catalogue \
   cargo check -p candle-nn --features cuda-kernel-catalog
 ```
 
-The CI builds both modes on a CPU runner and feeds a pinned host-only V2
-fixture to the catalogue path. Its PTX bodies are empty; it is not deployable.
-The workflow checks that missing, old, unknown or malformed metadata and
-changed image bytes are rejected. No hardware qualification is implied.
+CI builds both modes on a CPU runner. It generates an independent,
+declaration-only V2 fixture in-tree; the fixture is not a deployable
+catalogue. Admission checks reject missing, old, unknown or malformed
+metadata and changed image bytes. No GPU execution is implied.
 
 ### WMMA dispatch and qualification
 
-On this development branch, ordinary CUDA uses driver-loaded PTX for dense
+Ordinary CUDA uses driver-loaded PTX for dense
 WMMA prefill and decode and for GGUF WMMA prefill. There is no runtime pilot
 switch or silent fallback. The conventional producer still builds the kernel
 images. The dense 16×16 prefill / 8×32 decode tiles and the GGUF 32×32 tile are
-unchanged. Pre-Volta SIMT, GGUF decode and the frozen SM61 catalogue keep
-their existing routes. A build targeting SM70 exposes FP16 WMMA only;
+unchanged. Pre-Volta SIMT, GGUF decode and existing catalogue images keep
+their launch contracts. A build targeting SM70 exposes FP16 WMMA only;
 SM80+ builds additionally expose BF16.
 
 The static WMMA launchers are reference controls, not production dispatch
@@ -98,12 +101,6 @@ and PyO3 forward the same feature.
 The Rust package `candle-kernel-catalog` contains the image registry and typed launch recipes
 shared by the build verifier and runtime. It does not contain a CUDA
 architecture profile. The CPU build does not use this verifier.
-
-The SM61 archive-specific timings, PTX/CUBIN captures, and full GLM
-checkpoint experiment are kept at the
-[qualification checkpoint](https://github.com/haricot/candle/tree/17ea218da30d1df019a1d21557f35e7d215d34b6)
-rather than carried by the consumer branch. Catalogue launch and integrity
-tests remain in Candle.
 
 ### GGUF WMMA prefill coverage
 

@@ -96,13 +96,11 @@ mod cuda {
                 block_dim: (block_dim as u32, 1, 1),
                 shared_mem_bytes: (ncols_pad * std::mem::size_of::<u32>()) as u32,
             };
-            let stream = dev.cuda_stream();
-            let mut builder = stream.launch_builder(&func);
+            let mut builder = func.builder();
             let ncols = ncols as i32;
             let ncols_pad = ncols_pad as i32;
             builder.arg(&slice).arg(&dst).arg(&ncols).arg(&ncols_pad);
             unsafe { builder.launch(cfg) }.w()?;
-            func.record_submission();
             Ok(S::U32(dst))
         }
     }

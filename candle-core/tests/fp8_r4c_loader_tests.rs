@@ -1,8 +1,8 @@
-use candle_core::quantized::fp8_sm61_dispatch::{
+use candle_core::quantized::fp8_dispatch::{
     dispatch_uniform_residence, required_bytes, Fp8Backend, Fp8DispatchBudget, Fp8LinearSpec,
     Fp8WorkloadProfile,
 };
-use candle_core::quantized::fp8_sm61_loader::{
+use candle_core::quantized::fp8_loader::{
     inspect_safetensors, Fp8DispatchStrategy, Fp8LoadRequest,
 };
 use std::{collections::BTreeMap, path::PathBuf};
@@ -109,8 +109,8 @@ fn request_defaults_without_profiles_to_simt() {
 #[test]
 #[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 fn synthetic_generic_cuda_dispatch_roundtrip() -> candle_core::Result<()> {
-    use candle_core::quantized::fp8_linear_sm61::Fp8Sm61Mode;
-    use candle_core::quantized::fp8_sm61_loader::load_cuda;
+    use candle_core::quantized::fp8_linear::Fp8Mode;
+    use candle_core::quantized::fp8_loader::load_cuda;
     use candle_core::{DType, Device, Tensor};
     let device = Device::new_cuda(0)?;
     let cuda = match &device {
@@ -134,7 +134,7 @@ fn synthetic_generic_cuda_dispatch_roundtrip() -> candle_core::Result<()> {
     assert!(simt
         .projections
         .iter()
-        .all(|p| p.linear.mode() == Fp8Sm61Mode::SimtW8A16));
+        .all(|p| p.linear.mode() == Fp8Mode::SimtW8A16));
     assert_eq!(
         simt.realized_weight_bytes,
         simt.dispatch.selected_total_bytes
@@ -168,7 +168,7 @@ fn synthetic_generic_cuda_dispatch_roundtrip() -> candle_core::Result<()> {
     assert!(expanded
         .projections
         .iter()
-        .all(|p| p.linear.mode() == Fp8Sm61Mode::ExpandedF16));
+        .all(|p| p.linear.mode() == Fp8Mode::ExpandedF16));
     for (name, ys) in reference {
         let zs = expanded.get(&name).unwrap().forward(&x)?.to_vec2::<f32>()?;
         let (mut ab, mut aa, mut bb) = (0f64, 0f64, 0f64);
@@ -186,7 +186,7 @@ fn synthetic_generic_cuda_dispatch_roundtrip() -> candle_core::Result<()> {
 
 #[test]
 fn synthetic_geometry_dispatch_ignores_names() -> candle_core::Result<()> {
-    use candle_core::quantized::fp8_sm61_dispatch::{dispatch_residence, Fp8MeasuredProfile};
+    use candle_core::quantized::fp8_dispatch::{dispatch_residence, Fp8MeasuredProfile};
     let rows = inspect_safetensors(&shards())?;
     let profile = Fp8MeasuredProfile {
         simt_ms: 20.0,

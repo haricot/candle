@@ -135,6 +135,12 @@ pub struct Recorder {
 #[derive(Clone, Default)]
 pub struct Handle(Option<Arc<Counters>>);
 impl Handle {
+    /// Record a successful host submission, leaving the result unchanged.
+    #[inline]
+    pub fn submission_result<T, E>(&self, result: Result<T, E>) -> Result<T, E> {
+        result.inspect(|_| self.record(Event::Submitted))
+    }
+
     #[inline]
     pub fn record(&self, event: Event) {
         if let Some(c) = &self.0 {

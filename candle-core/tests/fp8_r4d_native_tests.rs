@@ -1,8 +1,8 @@
 #![cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 //! Generic model-independent native CUDA residency evidence and forward test.
 //! These two synthetic Safetensors shards contain arbitrary projection labels.
-use candle_core::quantized::fp8_sm61_dispatch::{Fp8Backend, Fp8WorkloadProfile};
-use candle_core::quantized::fp8_sm61_loader::{
+use candle_core::quantized::fp8_dispatch::{Fp8Backend, Fp8WorkloadProfile};
+use candle_core::quantized::fp8_loader::{
     load_cuda_native, sample_cuda_memory, Fp8DispatchStrategy, Fp8NativeDispatchConfig,
     Fp8NativeResidentModel,
 };

@@ -8,10 +8,11 @@ use super::{
     WrapErr,
 };
 use crate::Result;
-use candle_kernel_catalog::{
-    telemetry::{self, Event},
-    VerifiedArtifact, TYPED_ABI,
-};
+use candle_kernel_catalog::VerifiedArtifact;
+#[cfg(feature = "cuda-kernel-telemetry")]
+use candle_kernel_catalog::TYPED_ABI;
+#[cfg(feature = "cuda-kernel-telemetry")]
+use candle_kernel_telemetry::{self as telemetry, Event};
 use cudarc::driver::{CudaFunction, CudaModule};
 use cudarc::nvrtc::Ptx;
 use sha2::{Digest, Sha256};
@@ -56,14 +57,17 @@ impl CudaDevice {
     ) -> Result<(CudaFunc, bool)> {
         let target = artifact.key().target_cc();
         let sha = artifact.key().sha256();
+        #[cfg(feature = "cuda-kernel-telemetry")]
         let evidence = telemetry::handle(TYPED_ABI, "typed_image", entry, sha, target);
         if !artifact.has_entry(entry) {
+            #[cfg(feature = "cuda-kernel-telemetry")]
             evidence.record(Event::Rejected);
             crate::bail!("typed CUDA entry absent: {entry}");
         }
         let (major, minor) = self.context.compute_capability().w()?;
         let device_cc = (major as u32) * 10 + minor as u32;
         if device_cc < target {
+            #[cfg(feature = "cuda-kernel-telemetry")]
             evidence.record(Event::Rejected);
             crate::bail!("typed CUDA PTX architecture exceeds CUDA device");
         }
@@ -75,13 +79,14 @@ impl CudaDevice {
         };
         let usable_cubin = if device_cc == target { cubin } else { None };
         if matches!(self.cuda_image_mode, CudaImageMode::Cubin) && usable_cubin.is_none() {
+            #[cfg(feature = "cuda-kernel-telemetry")]
             evidence.record(Event::Rejected);
             crate::bail!("strict typed CUDA CUBIN mode requires a verified image for exact GPU SM");
         }
         // A typed image and a native image with the same PTX hash may have
         // different provenance. This namespace deliberately remains separate.
         let key = CudaImageKeyRef::Typed(artifact.key(), cubin_sha.as_deref());
-        let (function, status) = self.resolve_cuda_image(key, entry, || evidence.record(Event::FunctionMiss), || {
+        let (function, status) = self.resolve_cuda_image(key, entry, #[cfg(feature = "cuda-kernel-telemetry")] || evidence.record(Event::FunctionMiss), || {
             let load_ptx = || -> Result<(Arc<CudaModule>, CudaFunction)> {
                 let (module, function) = self.load_cuda_image_entry(artifact.ptx().into(), entry)?;
                 if std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some() {
@@ -109,11 +114,14 @@ impl CudaDevice {
                 ),
             )
         })?;
+        #[cfg(feature = "cuda-kernel-telemetry")]
         match status {
             CudaCacheStatus::Hit => evidence.record(Event::FunctionHit),
             CudaCacheStatus::ImageLoaded => evidence.record(Event::ModuleLoaded),
             CudaCacheStatus::EntryLoaded => (),
         }
+        #[cfg(feature = "cuda-kernel-telemetry")]
+        let function = function.with_evidence(evidence);
         Ok((function, status == CudaCacheStatus::ImageLoaded))
     }
 }

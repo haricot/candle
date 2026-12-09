@@ -35,12 +35,7 @@ pub mod fp8_dispatch;
 pub mod fp8_format;
 #[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod fp8_linear;
-#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
-pub mod fp8_linear_sm61;
 pub mod fp8_loader;
-pub mod fp8_sm61_dispatch;
-pub mod fp8_sm61_format;
-pub mod fp8_sm61_loader;
 // Standard CUDA also uses the MXFP4 vector, matrix and indexed launch recipes.
 #[cfg(feature = "cuda")]
 pub(crate) use candle_kernels::catalog::fp4_recipe;

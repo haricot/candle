@@ -1,0 +1,7 @@
+[package]
+name = "candle-kernel-telemetry"
+version.workspace = true
+edition.workspace = true
+description = "Opt-in host-side kernel telemetry for Candle"
+repository.workspace = true
+license.workspace = true

@@ -99,7 +99,7 @@ __device__ T sign_(T t) {
 
 // Vectorized bf16 unary op — 8 elements per float4 load, promotes to f32 for computation.
 // FLOAT_FUNC: expression using xf (float) that produces the result float (e.g. xf / (1.0f + expf(-xf)))
-#if __CUDA_ARCH__ >= 800 || defined(CANDLE_CUDA_BF16_FALLBACK)
+#if __CUDA_ARCH__ >= 800
 #define UNARY_OP_BF16_VEC(FN_NAME, FLOAT_FUNC) \
 extern "C" __global__ void FN_NAME( \
     const size_t numel, \
@@ -206,7 +206,7 @@ UNARY_OP1(__nv_bfloat16, upowf_bf16, powg(x, param))
 UNARY_OP(__nv_bfloat16, usign_bf16, sign_(x))
 #endif
 
-#if __CUDA_ARCH__ >= 890 || defined(CANDLE_CUDA_LEGACY_FP8)
+#if __CUDA_ARCH__ >= 890
 #define F8E4M3_TO_FLOAT(x) __half2float(__nv_cvt_fp8_to_halfraw(x.__x, __NV_E4M3))
 
 UNARY_OP(__nv_fp8_e4m3, ucopy_f8_e4m3, x)

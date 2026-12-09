@@ -11,6 +11,7 @@ readme = "README.md"
 
 [dependencies]
 candle-kernel-catalog = { workspace = true, optional = true }
+candle-kernel-telemetry = { path = "../candle-kernel-telemetry", version = "0.11.1", optional = true }
 accelerate-src = { workspace = true, optional = true }
 byteorder = { workspace = true }
 candle-kernels = { workspace = true, optional = true }
@@ -60,6 +61,7 @@ default = []
 cuda = ["cudarc", "dep:candle-kernels"]
 # Consume verified CUDA images without building the traditional producer.
 cuda-kernel-catalog = ["cuda", "dep:candle-kernel-catalog", "candle-kernels/cuda-kernel-catalog", "dep:sha2", "dep:serde_json"]
+cuda-kernel-telemetry = ["cuda", "dep:candle-kernel-telemetry", "candle-kernel-catalog?/telemetry"]
 cutile = ["cuda", "dep:cutile"]
 cudnn = ["cuda", "cudarc/cudnn"]
 nccl = ["cuda", "cudarc/nccl"]

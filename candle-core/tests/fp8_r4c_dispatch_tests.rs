@@ -1,4 +1,4 @@
-use candle_core::quantized::fp8_sm61_dispatch::{
+use candle_core::quantized::fp8_dispatch::{
     dispatch_residence, required_bytes, Fp8Backend, Fp8DispatchBudget, Fp8LinearSpec,
     Fp8MeasuredProfile,
 };

@@ -1,10 +1,8 @@
 #![cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
-use candle_core::quantized::fp8_linear_sm61::{
-    dp4a_launch_for_tokens, e4m3fn_decode, fp8_sm61_select_mode, Fp8Sm61Linear, Fp8Sm61Mode,
-};
-use candle_core::quantized::fp8_sm61_dispatch::{
+use candle_core::quantized::fp8_dispatch::{
     dispatch_residence, Fp8Backend, Fp8DispatchBudget, Fp8LinearSpec, Fp8MeasuredProfile,
 };
+use candle_core::quantized::fp8_linear::{e4m3fn_decode, select_mode, Fp8Linear, Fp8Mode};
 use candle_core::{DType, Device, Result, Tensor};
 
 #[test]
@@ -19,41 +17,34 @@ fn f8_sm61_e4m3fn_cpu_encoding_oracle() {
 
 #[test]
 fn f8e_r4c_dispatch_defaults_simt_cpu() -> Result<()> {
-    for m in [1usize, 2, 3] {
-        assert_eq!(dp4a_launch_for_tokens(m), ("fp8_sm61_dp4a_gemv", 1));
-    }
-    for m in [4usize, 8, 16, 64, 128] {
-        assert_eq!(dp4a_launch_for_tokens(m), ("fp8_sm61_dp4a_prefill4", 4));
-    }
-    assert!(dp4a_launch_for_tokens(8).0 != "fp8_sm61_dp4a_prefill8");
     let fp8 = 1024 * 1024 + 1024 * 1024 / 128 * 4;
     let int8 = fp8;
     let f16 = 1024 * 1024 * 2;
     assert_eq!(
-        fp8_sm61_select_mode(1, 1024, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
-        Fp8Sm61Mode::SimtW8A16
+        select_mode(1, 1024, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
+        Fp8Mode::SimtW8A16
     );
     assert_eq!(
-        fp8_sm61_select_mode(1, 1024, 1024, 64, fp8, int8, f16, 3 * 1024 * 1024)?,
-        Fp8Sm61Mode::SimtW8A16
+        select_mode(1, 1024, 1024, 64, fp8, int8, f16, 3 * 1024 * 1024)?,
+        Fp8Mode::SimtW8A16
     );
     assert_eq!(
-        fp8_sm61_select_mode(1, 2048, 2048, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
-        Fp8Sm61Mode::SimtW8A16
+        select_mode(1, 2048, 2048, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
+        Fp8Mode::SimtW8A16
     );
     assert_eq!(
-        fp8_sm61_select_mode(1, 4096, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
-        Fp8Sm61Mode::SimtW8A16
+        select_mode(1, 4096, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
+        Fp8Mode::SimtW8A16
     );
     assert_eq!(
-        fp8_sm61_select_mode(16, 1024, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
-        Fp8Sm61Mode::SimtW8A16
+        select_mode(16, 1024, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024)?,
+        Fp8Mode::SimtW8A16
     );
     assert_eq!(
-        fp8_sm61_select_mode(16, 1024, 1024, 128, fp8, int8, f16, 1500000)?,
-        Fp8Sm61Mode::SimtW8A16
+        select_mode(16, 1024, 1024, 128, fp8, int8, f16, 1500000)?,
+        Fp8Mode::SimtW8A16
     );
-    assert!(fp8_sm61_select_mode(0, 1024, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024).is_err());
+    assert!(select_mode(0, 1024, 1024, 128, fp8, int8, f16, 3 * 1024 * 1024).is_err());
     Ok(())
 }
 
@@ -74,7 +65,7 @@ fn f8_sm61_linear_simt_dp4a_cuda() -> Result<()> {
         .map(|i| ((i % 97) as f32 - 46.) / 40.)
         .collect::<Vec<_>>();
     let x = Tensor::from_vec(input, (m, k), &device)?.to_dtype(DType::F16)?;
-    let simt = Fp8Sm61Linear::from_bytes(
+    let simt = Fp8Linear::from_bytes(
         cuda,
         n,
         k,
@@ -82,10 +73,10 @@ fn f8_sm61_linear_simt_dp4a_cuda() -> Result<()> {
         &scales,
         1,
         128,
-        Fp8Sm61Mode::SimtW8A16,
+        Fp8Mode::SimtW8A16,
         128,
     )?;
-    let dp4a = Fp8Sm61Linear::from_bytes(
+    let dp4a = Fp8Linear::from_bytes(
         cuda,
         n,
         k,
@@ -93,10 +84,10 @@ fn f8_sm61_linear_simt_dp4a_cuda() -> Result<()> {
         &scales,
         1,
         128,
-        Fp8Sm61Mode::Dp4aW8A8,
+        Fp8Mode::Dp4aW8A8,
         128,
     )?;
-    let expanded = Fp8Sm61Linear::from_bytes(
+    let expanded = Fp8Linear::from_bytes(
         cuda,
         n,
         k,
@@ -104,51 +95,21 @@ fn f8_sm61_linear_simt_dp4a_cuda() -> Result<()> {
         &scales,
         1,
         128,
-        Fp8Sm61Mode::ExpandedF16,
+        Fp8Mode::ExpandedF16,
         128,
     )?;
-    let auto_decode = Fp8Sm61Linear::from_bytes_profiled(
-        cuda,
-        n,
-        k,
-        &weights,
-        &scales,
-        1,
-        128,
-        1,
-        64 * 1024,
-        128,
-    )?;
-    let auto_prefill = Fp8Sm61Linear::from_bytes_profiled(
-        cuda,
-        n,
-        k,
-        &weights,
-        &scales,
-        1,
-        128,
-        8,
-        64 * 1024,
-        128,
-    )?;
+    let auto_decode =
+        Fp8Linear::from_bytes_profiled(cuda, n, k, &weights, &scales, 1, 128, 1, 64 * 1024, 128)?;
+    let auto_prefill =
+        Fp8Linear::from_bytes_profiled(cuda, n, k, &weights, &scales, 1, 128, 8, 64 * 1024, 128)?;
     assert_eq!(simt.resident_weight_bytes(), n * k + scales.len() * 4);
     assert_eq!(dp4a.resident_weight_bytes(), n * k + n * (k / 128) * 4);
     assert_eq!(expanded.resident_weight_bytes(), n * k * 2);
-    assert_eq!(auto_decode.mode(), Fp8Sm61Mode::SimtW8A16);
-    assert_eq!(auto_prefill.mode(), Fp8Sm61Mode::SimtW8A16);
-    let auto_prefill_g64 = Fp8Sm61Linear::from_bytes_profiled(
-        cuda,
-        n,
-        k,
-        &weights,
-        &scales,
-        1,
-        128,
-        8,
-        64 * 1024,
-        64,
-    )?;
-    assert_eq!(auto_prefill_g64.mode(), Fp8Sm61Mode::SimtW8A16);
+    assert_eq!(auto_decode.mode(), Fp8Mode::SimtW8A16);
+    assert_eq!(auto_prefill.mode(), Fp8Mode::SimtW8A16);
+    let auto_prefill_g64 =
+        Fp8Linear::from_bytes_profiled(cuda, n, k, &weights, &scales, 1, 128, 8, 64 * 1024, 64)?;
+    assert_eq!(auto_prefill_g64.mode(), Fp8Mode::SimtW8A16);
     let spec = Fp8LinearSpec {
         out_features: n,
         in_features: k,
@@ -170,7 +131,7 @@ fn f8_sm61_linear_simt_dp4a_cuda() -> Result<()> {
     };
     let plan = dispatch_residence(&[spec], env).unwrap();
     assert_eq!(plan.entries[0].backend, Fp8Backend::ExpandedF16);
-    let admitted = Fp8Sm61Linear::from_bytes_with_dispatch(
+    let admitted = Fp8Linear::from_bytes_with_dispatch(
         cuda,
         n,
         k,
@@ -180,7 +141,7 @@ fn f8_sm61_linear_simt_dp4a_cuda() -> Result<()> {
         128,
         &plan.entries[0],
     )?;
-    assert_eq!(admitted.mode(), Fp8Sm61Mode::ExpandedF16);
+    assert_eq!(admitted.mode(), Fp8Mode::ExpandedF16);
     assert_eq!(
         admitted.resident_weight_bytes(),
         plan.entries[0].resident_bytes
@@ -236,7 +197,7 @@ fn f8_sm61_real_safetensors_layer_optional() -> Result<()> {
         Device::Cuda(d) => d,
         _ => unreachable!(),
     };
-    let simt = Fp8Sm61Linear::from_safetensors(cuda, &path, &prefix, Fp8Sm61Mode::SimtW8A16, 128)?;
+    let simt = Fp8Linear::from_safetensors(cuda, &path, &prefix, Fp8Mode::SimtW8A16, 128)?;
     let (n, k) = simt.shape();
     let mut runs = Vec::new();
     for &m in &[1usize, 8, 16] {
@@ -257,7 +218,7 @@ fn f8_sm61_real_safetensors_layer_optional() -> Result<()> {
     }
     drop(simt);
     // DP4A with exclusive INT8 weights, no simultaneous FP8 GPU resident weights.
-    let dp = Fp8Sm61Linear::from_safetensors(cuda, &path, &prefix, Fp8Sm61Mode::Dp4aW8A8, 128)?;
+    let dp = Fp8Linear::from_safetensors(cuda, &path, &prefix, Fp8Mode::Dp4aW8A8, 128)?;
     let mut results = Vec::new();
     for (m, x, reference) in &runs {
         let candidate = dp.forward(x)?.to_vec2::<f32>()?;
@@ -305,7 +266,7 @@ fn f8_sm61_real_safetensors_layer_optional() -> Result<()> {
     // Independent FP16/cuBLAS expansion path detects loader/scale contract errors
     // that a comparison between two compressed kernels could otherwise miss.
     // Constructed only AFTER releasing the INT8 representation.
-    let f16 = Fp8Sm61Linear::from_safetensors(cuda, &path, &prefix, Fp8Sm61Mode::ExpandedF16, 128)?;
+    let f16 = Fp8Linear::from_safetensors(cuda, &path, &prefix, Fp8Mode::ExpandedF16, 128)?;
     let mut f16_min_cos = 1.0f64;
     for (m, x, reference) in &runs {
         let candidate = f16.forward(x)?.to_vec2::<f32>()?;
@@ -348,7 +309,7 @@ fn expanded_f16_preserves_f32_output_range() -> Result<()> {
     };
     let weights = vec![0x38; 2 * 128]; // exactly one in E4M3FN
     let scales = [1f32];
-    let linear = Fp8Sm61Linear::from_bytes(
+    let linear = Fp8Linear::from_bytes(
         cuda,
         2,
         128,
@@ -356,14 +317,14 @@ fn expanded_f16_preserves_f32_output_range() -> Result<()> {
         &scales,
         2,
         128,
-        Fp8Sm61Mode::ExpandedF16,
+        Fp8Mode::ExpandedF16,
         128,
     )?;
     let x = Tensor::from_vec(vec![half::f16::MAX; 128], (1, 128), &device)?;
     let y = linear.forward(&x)?;
     assert_eq!(y.dtype(), DType::F32);
     assert_eq!(y.to_vec2::<f32>()?, vec![vec![65504.0 * 128.0; 2]]);
-    let overflow = Fp8Sm61Linear::from_bytes(
+    let overflow = Fp8Linear::from_bytes(
         cuda,
         2,
         128,
@@ -371,7 +332,7 @@ fn expanded_f16_preserves_f32_output_range() -> Result<()> {
         &[200.0],
         2,
         128,
-        Fp8Sm61Mode::ExpandedF16,
+        Fp8Mode::ExpandedF16,
         128,
     );
     assert!(overflow.is_err());

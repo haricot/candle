@@ -3,27 +3,27 @@
 # producer. Catalogue checks neither compile its PTX fixtures nor run kernels.
 set -euo pipefail
 
-if [[ $# != 1 ]]; then
-    echo "Usage: $0 V2_FIXTURE_DIRECTORY_OR_BASE64_TGZ" >&2
+if [[ $# -gt 1 ]]; then
+    echo "Usage: $0 [V2_FIXTURE_DIRECTORY]" >&2
     exit 2
 fi
-fixture=$(realpath "$1")
+fixture=
+if [[ $# == 1 ]]; then fixture=$(realpath -- "$1"); fi
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bundle="$work/native"
 mkdir -p "$bundle"
-if [[ -d "$fixture" ]]; then
+if [[ -n "$fixture" ]]; then
     cp -a "$fixture"/. "$bundle"
 else
-    base64 -d "$fixture" | tar -xz -C "$bundle"
+    python3 tools/ci/cuda-catalog-fixture.py "$bundle"
 fi
 index="$bundle/native-catalog.json"
 test -f "$index"
 
-unset CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR DKR_EMBED_NATIVE_DIR DKR_EMBED_CUBIN_DIR \
-    DKR_EMBED_S55_MMQ_DIR DKR_EMBED_S55B_RECIPES_DIR DKR_EMBED_S55C_CUDAFORGE_DIR
-export CUDA_COMPUTE_CAP=61 CUDARC_CUDA_VERSION=12090
+unset CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR
+export CUDA_COMPUTE_CAP="${CUDA_COMPUTE_CAP:-80}" CUDARC_CUDA_VERSION="${CUDARC_CUDA_VERSION:-12090}"
 
 cargo check -p candle-nn --features cuda
 cargo check -p candle-nn --features cuda-kernel-catalog

@@ -8,3 +8,7 @@ license.workspace = true
 
 [dependencies]
 sha2 = "0.10"
+candle-kernel-telemetry = { path = "../candle-kernel-telemetry", version = "0.11.1", optional = true }
+
+[features]
+telemetry = ["dep:candle-kernel-telemetry"]

@@ -279,8 +279,8 @@ pub(crate) fn cuda_graph_htod_cache_enabled() -> bool {
 pub struct CudaFunc {
     func: CudaFunction,
     stream: Arc<cudarc::driver::CudaStream>,
-    #[cfg(feature = "cuda-kernel-catalog")]
-    evidence: candle_kernel_catalog::telemetry::Handle,
+    #[cfg(feature = "cuda-kernel-telemetry")]
+    evidence: candle_kernel_telemetry::Handle,
 }
 
 impl std::ops::Deref for CudaFunc {
@@ -296,31 +296,31 @@ impl CudaFunc {
         Self {
             func,
             stream,
-            #[cfg(feature = "cuda-kernel-catalog")]
+            #[cfg(feature = "cuda-kernel-telemetry")]
             evidence: Default::default(),
         }
     }
-    #[inline]
-    pub fn record_submission(&self) {
-        #[cfg(feature = "cuda-kernel-catalog")]
-        self.evidence
-            .record(candle_kernel_catalog::telemetry::Event::Submitted);
+    #[cfg(feature = "cuda-kernel-telemetry")]
+    fn with_evidence(mut self, evidence: candle_kernel_telemetry::Handle) -> Self {
+        evidence.record(candle_kernel_telemetry::Event::Resolved);
+        self.evidence = evidence;
+        self
     }
-    #[cfg(feature = "cuda-kernel-catalog")]
+
+    #[cfg(all(feature = "cuda-kernel-catalog", feature = "cuda-kernel-telemetry"))]
     fn native_evidence(
-        mut self,
+        self,
         operation: &str,
         name: &str,
         artifact: &candle_kernel_catalog::VerifiedArtifact,
     ) -> Self {
-        use candle_kernel_catalog::{
-            telemetry::{self, Event},
-            NATIVE_ABI,
-        };
-        let (sha, cc) = (artifact.key().sha256(), artifact.key().target_cc());
-        self.evidence = telemetry::handle(NATIVE_ABI, operation, name, sha, cc);
-        self.evidence.record(Event::Resolved);
-        self
+        self.with_evidence(candle_kernel_telemetry::handle(
+            candle_kernel_catalog::NATIVE_ABI,
+            operation,
+            name,
+            artifact.key().sha256(),
+            artifact.key().target_cc(),
+        ))
     }
     pub fn into_cuda_function(self) -> CudaFunction {
         self.func
@@ -338,8 +338,14 @@ macro_rules! builder_arg {
 }
 
 impl CudaFunc {
+    #[cfg(not(feature = "cuda-kernel-telemetry"))]
     pub fn builder(&self) -> cudarc::driver::LaunchArgs<'_> {
         self.stream.launch_builder(&self.func)
+    }
+
+    #[cfg(feature = "cuda-kernel-telemetry")]
+    pub fn builder(&self) -> super::CudaLaunchArgs<'_> {
+        super::CudaLaunchArgs::new(self.stream.launch_builder(&self.func), &self.evidence)
     }
 }
 
@@ -381,9 +387,18 @@ impl CudaDevice {
         let (function, _) = self.resolve_cuda_image(
             CudaImageKeyRef::Custom(module_name),
             fn_name,
+            #[cfg(feature = "cuda-kernel-telemetry")]
             || (),
             || self.load_cuda_image_entry(ptx.into(), fn_name),
         )?;
+        #[cfg(feature = "cuda-kernel-telemetry")]
+        let function = function.with_evidence(candle_kernel_telemetry::handle(
+            "candle.cuda.ptx",
+            module_name,
+            fn_name,
+            "",
+            0,
+        ));
         Ok(function)
     }
 
@@ -405,7 +420,7 @@ impl CudaDevice {
         &self,
         key: CudaImageKeyRef<'_>,
         name: &str,
-        on_miss: impl FnOnce(),
+        #[cfg(feature = "cuda-kernel-telemetry")] on_miss: impl FnOnce(),
         admit: impl FnOnce() -> Result<(DriverModule, CudaFunction)>,
     ) -> Result<(CudaFunc, CudaCacheStatus)> {
         if let Some(function) = self
@@ -426,12 +441,14 @@ impl CudaDevice {
             if let Some(function) = image.functions.get(name) {
                 (function.clone(), CudaCacheStatus::Hit)
             } else {
+                #[cfg(feature = "cuda-kernel-telemetry")]
                 on_miss();
                 let function = image.module.load_function(name).w()?;
                 image.functions.insert(name.to_owned(), function.clone());
                 (function, CudaCacheStatus::EntryLoaded)
             }
         } else {
+            #[cfg(feature = "cuda-kernel-telemetry")]
             on_miss();
             let (module, function) = admit()?;
             images.insert(
@@ -454,7 +471,9 @@ impl CudaDevice {
         artifact: &candle_kernel_catalog::VerifiedArtifact,
         name: &str,
     ) -> Result<(CudaFunc, bool)> {
-        use candle_kernel_catalog::telemetry::{self, Event};
+        #[cfg(feature = "cuda-kernel-telemetry")]
+        use candle_kernel_telemetry::{self as telemetry, Event};
+        #[cfg(feature = "cuda-kernel-telemetry")]
         let ev = telemetry::handle(
             "transport",
             "verified_module",
@@ -463,15 +482,17 @@ impl CudaDevice {
             artifact.key().target_cc(),
         );
         if !artifact.has_entry(name) {
+            #[cfg(feature = "cuda-kernel-telemetry")]
             ev.record(Event::Rejected);
             crate::bail!("CUDA catalogue entry absent: {name}");
         }
         let cubin = self.cuda_catalogue.cubin_for(artifact);
         let cubin_sha = cubin.map(|(_, sha, _)| sha);
         let key = CudaImageKeyRef::Native(artifact.key(), cubin_sha);
-        let (func, status) = self.resolve_cuda_image(key, name, || ev.record(Event::FunctionMiss), || {
+        let (func, status) = self.resolve_cuda_image(key, name, #[cfg(feature = "cuda-kernel-telemetry")] || ev.record(Event::FunctionMiss), || {
             let (major, minor) = self.context.compute_capability().w()?;
             if (major as u32) * 10 + (minor as u32) < artifact.key().target_cc() {
+                #[cfg(feature = "cuda-kernel-telemetry")]
                 ev.record(Event::Rejected);
                 crate::bail!("CUDA catalogue artifact architecture exceeds device");
             }
@@ -510,11 +531,14 @@ impl CudaDevice {
             )?;
             Ok((module, func))
         })?;
+        #[cfg(feature = "cuda-kernel-telemetry")]
         match status {
             CudaCacheStatus::Hit => ev.record(Event::FunctionHit),
             CudaCacheStatus::ImageLoaded => ev.record(Event::ModuleLoaded),
             CudaCacheStatus::EntryLoaded => (),
         }
+        #[cfg(feature = "cuda-kernel-telemetry")]
+        let func = func.with_evidence(ev);
         Ok((func, status == CudaCacheStatus::ImageLoaded))
     }
 
@@ -537,7 +561,9 @@ impl CudaDevice {
             if first {
                 packages.record_loaded(mdl.index());
             }
-            Ok(func.native_evidence(family, fn_name, artifact))
+            #[cfg(feature = "cuda-kernel-telemetry")]
+            let func = func.native_evidence(family, fn_name, artifact);
+            Ok(func)
         }
         #[cfg(not(feature = "cuda-kernel-catalog"))]
         {
@@ -550,9 +576,18 @@ impl CudaDevice {
             let (f, _) = self.resolve_cuda_image(
                 CudaImageKeyRef::Builtin(&mdl.index()),
                 fn_name,
+                #[cfg(feature = "cuda-kernel-telemetry")]
                 || (),
                 || self.load_cuda_image_entry(static_ptx.into(), fn_name),
             )?;
+            #[cfg(feature = "cuda-kernel-telemetry")]
+            let f = f.with_evidence(candle_kernel_telemetry::handle(
+                "candle.cuda.builtin.ptx",
+                "builtin",
+                fn_name,
+                "",
+                0,
+            ));
             Ok(f)
         }
     }
@@ -682,7 +717,9 @@ impl CudaDevice {
         if first {
             packages.record_mmvq_loaded();
         }
-        Ok(func.native_evidence("mmvq_gguf", name, artifact))
+        #[cfg(feature = "cuda-kernel-telemetry")]
+        let func = func.native_evidence("mmvq_gguf", name, artifact);
+        Ok(func)
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
@@ -737,7 +774,9 @@ impl CudaDevice {
         if first {
             packages.record_mmq_loaded(family);
         }
-        Ok(func.native_evidence(family, name, artifact))
+        #[cfg(feature = "cuda-kernel-telemetry")]
+        let func = func.native_evidence(family, name, artifact);
+        Ok(func)
     }
 
     /// Experimental native MoE provider; caller must uphold tensor/stream ABI.

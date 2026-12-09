@@ -507,7 +507,6 @@ impl CustomOp1 for ForwardOp<'_> {
                 qb.arg(&ki);
                 qb.arg(&grp);
                 unsafe { qb.launch(qcfg) }.w()?;
-                quant_func.record_submission();
                 let plan = recipe
                     .matrix(true, m, op.n)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
@@ -526,7 +525,6 @@ impl CustomOp1 for ForwardOp<'_> {
                 b.arg(&ki);
                 b.arg(&grp);
                 unsafe { b.launch(cfg) }.w()?;
-                func.record_submission();
             }
             ResidentWeights::Fp8 { weights, scales } => {
                 let plan = recipe
@@ -549,7 +547,6 @@ impl CustomOp1 for ForwardOp<'_> {
                 b.arg(&bn);
                 b.arg(&bk);
                 unsafe { b.launch(cfg) }.w()?;
-                func.record_submission();
             }
             ResidentWeights::F16 { .. } => unreachable!("FP16 path handled by forward"),
         }
