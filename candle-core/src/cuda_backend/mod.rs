@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod cudnn;
 #[cfg(feature = "cutile")]
 pub mod cutile;
+#[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
 pub(crate) use candle_kernels::catalog::bf16_recipe;
 #[cfg(feature = "cuda-dkr-catalog")]
 use candle_kernels::catalog::routed_recipe;
