@@ -1,7 +1,7 @@
 //! ARCH-E6: local-only native Candle CUDA backend bridge, explicit opt-in.
 //! This is NOT integrated into QMatMul or model forward. The borrowed A16 input
 //! remains FP16; W4A8 quantization is performed by Candle's CUDA Q8_1 kernel.
-use super::fp4_recipe::{Fp4Launch, Fp4Recipe};
+use super::fp4_recipe::Fp4Launch;
 use super::nvfp4_format::{checked_launch_shape, validate_modelopt_payload, Nvfp4LaunchShape};
 use crate::cuda_backend::{
     cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg},
@@ -19,7 +19,6 @@ pub enum W4A8Variant {
 
 pub struct Nvfp4Native {
     device: CudaDevice,
-    recipe: Fp4Recipe,
     device_cc: u32,
     weights: CudaSlice<u8>,
     scales: CudaSlice<u8>,
@@ -41,7 +40,6 @@ impl Nvfp4Native {
         let (major, minor) = device.cuda_stream().context().compute_capability().w()?;
         Ok(Self {
             device: device.clone(),
-            recipe: device.fp4_launch_recipe(),
             device_cc: (major * 10 + minor) as u32,
             weights: device.clone_htod(packed)?,
             scales: device.clone_htod(scales)?,
@@ -78,7 +76,8 @@ impl Nvfp4Native {
         let shape = self.check_batch(input, batch)?;
         let out = self.device.alloc_zeros::<f32>(shape.output_elements)?;
         let plan = self
-            .recipe
+            .device
+            .fp4_launch_recipe()
             .scalar_plan(shape.output_elements)
             .map_err(recipe_error)?;
         let func = self
@@ -109,7 +108,8 @@ impl Nvfp4Native {
         let shape = self.check_batch(input, batch)?;
         let f32buf = self.device.alloc_zeros::<f32>(shape.input_elements)?;
         let plan = self
-            .recipe
+            .device
+            .fp4_launch_recipe()
             .cast_plan(shape.input_elements)
             .map_err(recipe_error)?;
         let func = self
@@ -126,7 +126,8 @@ impl Nvfp4Native {
         let padded = shape.padded_k;
         let q8 = self.device.alloc_zeros::<u8>(shape.q8_bytes)?;
         let plan = self
-            .recipe
+            .device
+            .fp4_launch_recipe()
             .quant_plan(padded, batch)
             .map_err(recipe_error)?;
         let qfunc = self
@@ -158,12 +159,16 @@ impl Nvfp4Native {
         }
         let cc = self.device_cc;
         let tiled = match variant {
-            W4A8Variant::Auto => self.recipe.auto_tiled(cc, self.n, self.k, batch),
+            W4A8Variant::Auto => self
+                .device
+                .fp4_launch_recipe()
+                .auto_tiled(cc, self.n, self.k, batch),
             W4A8Variant::Tiled4x8 => true,
             W4A8Variant::Reference => false,
         };
         let plan = self
-            .recipe
+            .device
+            .fp4_launch_recipe()
             .native_matrix(cc, tiled, self.n, batch)
             .map_err(recipe_error)?;
         let out = self.device.alloc_zeros::<f32>(shape.output_elements)?;
@@ -205,7 +210,7 @@ impl Nvfp4Native {
 fn recipe_error(e: &'static str) -> crate::Error {
     crate::Error::Msg(e.into())
 }
-fn launch_config(plan: Fp4Launch) -> LaunchConfig {
+fn launch_config(plan: Fp4Launch<'_>) -> LaunchConfig {
     LaunchConfig {
         grid_dim: plan.grid,
         block_dim: plan.block,

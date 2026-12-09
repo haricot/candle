@@ -1,6 +1,6 @@
 //! Explicit process-level qualification for the catalogue feature.
 //! Invoke the ignored missing-provider test with all catalogue env vars unset
-//! and without DKR_EMBED_NATIVE_DIR at build time.
+//! and without CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR at build time.
 #![cfg(feature = "cuda-kernel-catalog")]
 
 use candle_core::Device;
@@ -13,7 +13,7 @@ fn dkr_catalog_missing_provider_is_error() {
         Ok(_) => panic!("decoupled catalogue mode must not create a static-only device"),
         Err(e) => assert!(
             e.to_string()
-                .contains("cuda-kernel-catalog requires a verified native catalogue"),
+                .contains("cuda-kernel-catalog requires CANDLE_CUDA_KERNEL_CATALOG_DIR"),
             "unexpected CUDA device failure: {e}"
         ),
     }
@@ -77,7 +77,7 @@ fn dkr_catalog_static_ffi_omitted() {
 #[ignore = "requires a selected native catalogue"]
 fn dkr_catalog_device_sample() -> candle_core::Result<()> {
     #[cfg(candle_dkr_sealed)]
-    assert!(std::env::var_os("CANDLE_DKR_S31_DIR").is_none());
+    assert!(std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_DIR").is_none());
     let started = std::time::Instant::now();
     let gpu = Device::new_cuda(0)?;
     println!(
@@ -118,14 +118,14 @@ fn dkr_embedded_rejects_filesystem() {
 
 #[cfg(candle_dkr_sealed)]
 #[test]
-#[ignore = "run in a process with CANDLE_DKR_S31_DIR set"]
+#[ignore = "run in a process with CANDLE_CUDA_KERNEL_CATALOG_DIR set"]
 fn dkr_embedded_rejects_directory_override() {
-    assert!(std::env::var_os("CANDLE_DKR_S31_DIR").is_some());
+    assert!(std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_DIR").is_some());
     match Device::new_cuda(0) {
         Ok(_) => panic!("runtime directory override admitted"),
         Err(e) => assert!(
             e.to_string()
-                .contains("sealed CUDA catalogue forbids CANDLE_DKR_S31_DIR"),
+                .contains("sealed CUDA catalogue forbids CANDLE_CUDA_KERNEL_CATALOG_DIR"),
             "{e}"
         ),
     }

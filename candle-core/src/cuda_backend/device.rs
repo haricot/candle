@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use super::{CudaError, CudaStorage, CudaStorageSlice, WrapErr};
 
 #[cfg(feature = "cuda-kernel-catalog")]
+#[path = "cuda_catalogue.rs"]
+mod cuda_catalogue;
+#[cfg(feature = "cuda-kernel-catalog")]
 #[path = "dkr_image_policy.rs"]
 mod dkr_image_policy;
-#[cfg(feature = "cuda-kernel-catalog")]
-#[path = "dkr_s31.rs"]
-mod dkr_s31;
 #[cfg(feature = "cuda-kernel-catalog")]
 #[path = "dkr_typed_image.rs"]
 mod dkr_typed_image;
@@ -85,7 +85,7 @@ pub struct CudaDevice {
     context: Arc<cudarc::driver::CudaContext>,
     images: Arc<RwLock<HashMap<CudaImageKey, LoadedCudaImage>>>,
     #[cfg(feature = "cuda-kernel-catalog")]
-    dkr_s31: Arc<dkr_s31::ExternalModules>,
+    cuda_catalogue: Arc<cuda_catalogue::ExternalModules>,
     #[cfg(feature = "cuda-kernel-catalog")]
     dkr_image_mode: dkr_image_policy::DkrImageMode,
     stream: Arc<cudarc::driver::CudaStream>,
@@ -466,12 +466,8 @@ impl CudaDevice {
             ev.record(Event::Rejected);
             crate::bail!("DKR entry absent: {name}");
         }
-        #[cfg(candle_dkr_cubin)]
-        let cubin = self.dkr_s31.cubin_for(artifact);
-        #[cfg(candle_dkr_cubin)]
-        let cubin_sha = cubin.map(|image| image.sha256);
-        #[cfg(not(candle_dkr_cubin))]
-        let cubin_sha = None;
+        let cubin = self.cuda_catalogue.cubin_for(artifact);
+        let cubin_sha = cubin.map(|(_, sha, _)| sha);
         let key = CudaImageKeyRef::Native(artifact.key(), cubin_sha);
         let (func, status) = self.resolve_cuda_image(key, name, || ev.record(Event::FunctionMiss), || {
             let (major, minor) = self.context.compute_capability().w()?;
@@ -479,70 +475,39 @@ impl CudaDevice {
                 ev.record(Event::Rejected);
                 crate::bail!("DKR artifact architecture exceeds device");
             }
-            #[cfg(candle_dkr_attested)]
-            let (module, func) = {
-                let image = cubin
-                    .ok_or_else(|| crate::Error::Msg(
-                        "qualified default missing attested CUBIN: refusing unverified fallback".into()
-                    ))?;
-                let load_ptx = || -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
-                    let (module, func) = self.load_cuda_image_entry(artifact.ptx().into(), name)?;
-                    if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                        eprintln!(
-                            "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=ptx ptx_sha256={}",
-                            image.family, artifact.key().target_cc(), artifact.key().sha256()
-                        );
-                    }
-                    Ok((module, func))
-                };
-                let load_cubin = |bytes: &[u8]| -> Result<(Arc<cudarc::driver::CudaModule>, CudaFunction)> {
-                    let (module, func) = self.load_cuda_image_entry(
-                        cudarc::nvrtc::Ptx::from_binary(bytes.to_vec()), name,
-                    )?;
-                    if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                        eprintln!(
-                            "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
-                            image.family, artifact.key().target_cc(), image.sha256,
-                            artifact.key().sha256()
-                        );
-                    }
-                    Ok((module, func))
-                };
-                self.dkr_image_mode.load_verified(
-                    Some(image.image),
-                    load_ptx,
-                    load_cubin,
-                    || crate::Error::Msg("qualified default missing attested CUBIN".into()),
-                    |err| eprintln!(
-                        "DKR_R125_P1_FALLBACK family={} cubin_error={} selected=ptx reason=module_admission_failure",
-                        image.family, err
-                    ),
-                )?
-            };
-            #[cfg(not(candle_dkr_attested))]
-            let (module, func) = {
-                #[cfg(candle_dkr_cubin)]
-                let (module, func) = {
-                    let image = cubin
-                        .ok_or_else(|| crate::Error::Msg(
-                            "verified CUBIN image unavailable; refusing PTX fallback".into()
-                        ))?;
-                    let (module, func) = self.load_cuda_image_entry(
-                        cudarc::nvrtc::Ptx::from_binary(image.image.to_vec()), name,
-                    )?;
-                    if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                        eprintln!(
-                            "CANDLE_DKR_IMAGE_LOADED family={} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
-                            image.family, artifact.key().target_cc(), image.sha256,
-                            artifact.key().sha256()
-                        );
-                    }
-                    (module, func)
-                };
-                #[cfg(not(candle_dkr_cubin))]
+            let mode = self.cuda_catalogue.image_mode(self.dkr_image_mode);
+            let family = cubin.map_or("", |(family, _, _)| family);
+            let load_ptx = || {
                 let (module, func) = self.load_cuda_image_entry(artifact.ptx().into(), name)?;
-                (module, func)
+                if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+                    eprintln!(
+                        "CANDLE_DKR_IMAGE_LOADED family={family} target=sm{} format=ptx ptx_sha256={}",
+                        artifact.key().target_cc(), artifact.key().sha256()
+                    );
+                }
+                Ok((module, func))
             };
+            let load_cubin = |bytes: &[u8]| {
+                let (module, func) = self.load_cuda_image_entry(
+                    cudarc::nvrtc::Ptx::from_binary(bytes.to_vec()), name,
+                )?;
+                if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+                    eprintln!(
+                        "CANDLE_DKR_IMAGE_LOADED family={family} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
+                        artifact.key().target_cc(), cubin_sha.unwrap_or_default(), artifact.key().sha256()
+                    );
+                }
+                Ok((module, func))
+            };
+            let (module, func) = mode.load_verified(
+                cubin.map(|(_, _, bytes)| bytes),
+                load_ptx,
+                load_cubin,
+                || crate::Error::Msg("catalogue CUBIN missing: refusing PTX fallback".into()),
+                |err| eprintln!(
+                    "DKR_R125_P1_FALLBACK family={family} cubin_error={err} selected=ptx reason=module_admission_failure"
+                ),
+            )?;
             Ok((module, func))
         })?;
         match status {
@@ -556,8 +521,8 @@ impl CudaDevice {
     pub fn get_or_load_func(&self, fn_name: &str, mdl: &kernels::Module) -> Result<CudaFunc> {
         #[cfg(feature = "cuda-kernel-catalog")]
         {
-            let packages = &self.dkr_s31;
-            let family = dkr_s31::family(mdl.index()).ok_or_else(|| {
+            let packages = &self.cuda_catalogue;
+            let family = cuda_catalogue::family(mdl.index()).ok_or_else(|| {
                 crate::Error::Msg(format!(
                     "no CUDA catalogue family for module {} / {fn_name}",
                     mdl.index()
@@ -594,7 +559,7 @@ impl CudaDevice {
 
     #[cfg(feature = "cuda-kernel-catalog")]
     pub(crate) fn dkr_mmvq_max_batch(&self) -> usize {
-        self.dkr_s31.routed_recipe().max_batch
+        self.cuda_catalogue.routed_recipe().max_batch
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
@@ -604,7 +569,7 @@ impl CudaDevice {
         n: usize,
         batch: usize,
     ) -> Result<(usize, usize, usize)> {
-        self.dkr_s31
+        self.cuda_catalogue
             .routed_recipe()
             .mmvq_workspace(k, n, batch)
             .map_err(|e| crate::Error::Msg(e.into()))
@@ -625,7 +590,7 @@ impl CudaDevice {
         cudarc::driver::LaunchConfig,
         cudarc::driver::LaunchConfig,
     )> {
-        let catalog = &self.dkr_s31;
+        let catalog = &self.cuda_catalogue;
         let p = catalog
             .routed_recipe()
             .mmvq(codec, tag, k, padded, n, batch)
@@ -652,7 +617,7 @@ impl CudaDevice {
     /// A selected catalogue never silently falls back for unsupported MoE dtypes.
     #[cfg(feature = "cuda-kernel-catalog")]
     pub fn dkr_moe_admit(&self, gguf: bool, dtype: DType) -> Result<()> {
-        let catalog = &self.dkr_s31;
+        let catalog = &self.cuda_catalogue;
         let tag = match dtype {
             DType::F16 => "f16",
             DType::F32 => "f32",
@@ -673,7 +638,7 @@ impl CudaDevice {
         k: usize,
         m: usize,
     ) -> Result<[cudarc::driver::LaunchConfig; 3]> {
-        let c = &self.dkr_s31;
+        let c = &self.cuda_catalogue;
         Ok(c.routed_recipe()
             .simt(e, n, k, m)
             .map_err(|e| crate::Error::Msg(e.into()))?
@@ -694,7 +659,7 @@ impl CudaDevice {
         cudarc::driver::LaunchConfig,
         cudarc::driver::LaunchConfig,
     )> {
-        let c = &self.dkr_s31;
+        let c = &self.cuda_catalogue;
         let p = c
             .routed_recipe()
             .gguf(codec, n, k, r, m)
@@ -709,7 +674,7 @@ impl CudaDevice {
 
     #[cfg(feature = "cuda-kernel-catalog")]
     pub(crate) fn dkr_mmvq_func(&self, name: &str) -> Result<CudaFunc> {
-        let packages = &self.dkr_s31;
+        let packages = &self.cuda_catalogue;
         let artifact = packages
             .mmvq_ptx()
             .ok_or_else(|| crate::Error::Msg("DKR MMVQ package missing".into()))?;
@@ -722,23 +687,28 @@ impl CudaDevice {
 
     #[cfg(feature = "cuda-kernel-catalog")]
     pub(crate) fn bf16_matmul_route(&self) -> super::bf16_recipe::Bf16MatmulRoute {
-        self.dkr_s31.bf16_recipe().matmul
+        self.cuda_catalogue.bf16_recipe().matmul
     }
 
-    pub(crate) fn fp4_launch_recipe(&self) -> crate::quantized::fp4_recipe::Fp4Recipe {
+    #[cfg(feature = "cuda-kernel-catalog")]
+    pub(crate) fn fp4_launch_recipe(&self) -> crate::quantized::fp4_recipe::Fp4Recipe<&str> {
+        self.cuda_catalogue.fp4_recipe()
+    }
+
+    pub(crate) fn mxfp4_launch_recipe(&self) -> crate::quantized::fp4_recipe::MxFp4Recipe<'_> {
         #[cfg(feature = "cuda-kernel-catalog")]
         {
-            self.dkr_s31.fp4_recipe()
+            self.fp4_launch_recipe().mxfp4()
         }
         #[cfg(not(feature = "cuda-kernel-catalog"))]
         {
-            crate::quantized::fp4_recipe::S31_FP4
+            BUILTIN_MXFP4
         }
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn fp8_launch_recipe(&self) -> crate::quantized::fp8_recipe::Fp8Recipe {
-        self.dkr_s31.fp8_recipe()
+    pub(crate) fn fp8_launch_recipe(&self) -> crate::quantized::fp8_recipe::Fp8Recipe<&str> {
+        self.cuda_catalogue.fp8_recipe()
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
@@ -753,13 +723,13 @@ impl CudaDevice {
         cudarc::driver::LaunchConfig,
         cudarc::driver::LaunchConfig,
     )> {
-        let packages = &self.dkr_s31;
+        let packages = &self.cuda_catalogue;
         packages.mmq_configs(&self.context, codec, rows, batch, padded)
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
     pub(crate) fn dkr_mmq_func(&self, family: &str, key: &str) -> Result<CudaFunc> {
-        let packages = &self.dkr_s31;
+        let packages = &self.cuda_catalogue;
         let (artifact, name) = packages
             .mmq_entry(family, key)
             .ok_or_else(|| crate::Error::Msg(format!("unknown native entry {family}/{key}")))?;
@@ -801,22 +771,15 @@ impl CudaDevice {
         stream: Arc<cudarc::driver::CudaStream>,
     ) -> Result<Self> {
         #[cfg(feature = "cuda-kernel-catalog")]
-        let dkr_s31 = Arc::new(dkr_s31::ExternalModules::from_env(&context)?.ok_or_else(|| {
-            crate::Error::Msg("cuda-kernel-catalog requires a verified native catalogue (CANDLE_CUDA_KERNEL_CATALOG_DIR or DKR_EMBED_NATIVE_DIR)".into())
-        })?);
+        let cuda_catalogue = Arc::new(cuda_catalogue::ExternalModules::from_env(&context)?);
         #[cfg(feature = "cuda-kernel-catalog")]
         let dkr_image_mode = {
-            // Catalogue admission above already checked exact GPU target,
-            // all native manifests, CUBIN digests, and producer attestation.
             let mode = dkr_image_policy::DkrImageMode::from_environment()?;
             if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                #[cfg(candle_dkr_attested)]
-                eprintln!("DKR_R125_P1_POLICY default=cubin requested={} rollback=verified_ptx source=embedded",
-                    mode.as_str());
-                #[cfg(not(candle_dkr_attested))]
                 eprintln!(
-                    "DKR_R125_TYPED_POLICY requested={} source=verified_external_pair",
-                    mode.as_str()
+                    "CANDLE_CUDA_CATALOG_IMAGE_POLICY requested={} selected={}",
+                    mode.as_str(),
+                    cuda_catalogue.image_mode(mode).as_str()
                 );
             }
             mode
@@ -831,7 +794,7 @@ impl CudaDevice {
             curand: Arc::new(Mutex::new(CudaRng(curand))),
             images: Arc::new(RwLock::new(HashMap::new())),
             #[cfg(feature = "cuda-kernel-catalog")]
-            dkr_s31,
+            cuda_catalogue,
             #[cfg(feature = "cuda-kernel-catalog")]
             dkr_image_mode,
             seed_value: Arc::new(RwLock::new(299792458)),
@@ -1296,3 +1259,22 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(not(feature = "cuda-kernel-catalog"))]
+const BUILTIN_MXFP4: crate::quantized::fp4_recipe::MxFp4Recipe<'static> =
+    crate::quantized::fp4_recipe::MxFp4Recipe {
+        vector: [
+            "mul_mat_vec_mxfp4_q8_1_cuda1",
+            "mul_mat_vec_mxfp4_q8_1_cuda2",
+            "mul_mat_vec_mxfp4_q8_1_cuda3",
+            "mul_mat_vec_mxfp4_q8_1_cuda4",
+            "mul_mat_vec_mxfp4_q8_1_cuda5",
+            "mul_mat_vec_mxfp4_q8_1_cuda6",
+            "mul_mat_vec_mxfp4_q8_1_cuda7",
+            "mul_mat_vec_mxfp4_q8_1_cuda8",
+        ],
+        matrix: "mul_mat_mxfp4",
+        indexed: "indexed_moe_forward_mxfp4_q8_1",
+        warp: 32,
+        matrix_warps: 4,
+    };

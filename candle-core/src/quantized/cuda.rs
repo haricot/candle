@@ -412,7 +412,7 @@ fn mul_mat_vec_via_q8_1(
     };
     let mx_plan = if dtype == GgmlDType::Mxfp4 {
         Some(
-            dev.fp4_launch_recipe()
+            dev.mxfp4_launch_recipe()
                 .mx_vector(nrows, b_size)
                 .map_err(|e| crate::Error::Msg(e.into()))?,
         )
@@ -497,7 +497,7 @@ fn mul_mat_via_q8_1(
     };
     let mx_plan = if dtype == GgmlDType::Mxfp4 {
         Some(
-            dev.fp4_launch_recipe()
+            dev.mxfp4_launch_recipe()
                 .mx_matrix(x_rows, y_cols)
                 .map_err(|e| crate::Error::Msg(e.into()))?,
         )
@@ -601,7 +601,7 @@ fn indexed_moe_forward_fused_q8_1_input(
     };
     let mx_plan = if w_dtype == GgmlDType::Mxfp4 {
         Some(
-            dev.fp4_launch_recipe()
+            dev.mxfp4_launch_recipe()
                 .mx_indexed(n, batch, topk)
                 .map_err(|e| crate::Error::Msg(e.into()))?,
         )

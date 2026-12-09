@@ -4,7 +4,7 @@
 //! A single instance holds ONE weight representation. DP4A is explicit research
 //! only, never selected in the generic Auto dispatch.
 use super::fp8_dispatch::{Fp8Backend, Fp8DispatchEntry};
-use super::fp8_recipe::{Fp8Launch, Fp8Recipe};
+use super::fp8_recipe::Fp8Launch;
 use crate::cuda_backend::{
     cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg},
     WrapErr,
@@ -68,7 +68,6 @@ enum ResidentWeights {
 pub struct Fp8Linear {
     device: CudaDevice,
     resident: ResidentWeights,
-    recipe: Fp8Recipe,
     n: usize,
     k: usize,
     block_n: usize,
@@ -200,7 +199,6 @@ impl Fp8Linear {
         Ok(Self {
             device: device.clone(),
             resident,
-            recipe,
             n,
             k,
             block_n,
@@ -444,7 +442,7 @@ impl CustomOp2 for ExpandedF16Op<'_> {
     }
 }
 
-fn launch_config(plan: Fp8Launch) -> LaunchConfig {
+fn launch_config(plan: Fp8Launch<'_>) -> LaunchConfig {
     LaunchConfig {
         grid_dim: plan.grid,
         block_dim: plan.block,
@@ -484,6 +482,7 @@ impl CustomOp1 for ForwardOp<'_> {
         let mi = m as i32;
         let ni = op.n as i32;
         let ki = op.k as i32;
+        let recipe = op.device.fp8_launch_recipe();
         match &op.resident {
             ResidentWeights::Int8 {
                 weights,
@@ -493,8 +492,7 @@ impl CustomOp1 for ForwardOp<'_> {
                 let grp = *group as i32;
                 let quant = op.device.alloc_zeros::<i8>(m * op.k)?;
                 let act_scales = op.device.alloc_zeros::<f32>(m * (op.k / *group))?;
-                let qplan = op
-                    .recipe
+                let qplan = recipe
                     .activation(m, op.k, *group)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
                 let quant_func = op
@@ -510,8 +508,7 @@ impl CustomOp1 for ForwardOp<'_> {
                 qb.arg(&grp);
                 unsafe { qb.launch(qcfg) }.w()?;
                 quant_func.record_submission();
-                let plan = op
-                    .recipe
+                let plan = recipe
                     .matrix(true, m, op.n)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
                 let func = op
@@ -532,8 +529,7 @@ impl CustomOp1 for ForwardOp<'_> {
                 func.record_submission();
             }
             ResidentWeights::Fp8 { weights, scales } => {
-                let plan = op
-                    .recipe
+                let plan = recipe
                     .matrix(false, m, op.n)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
                 let func = op

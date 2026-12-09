@@ -1,14 +1,14 @@
-//! Frozen S3.1 FP4 launch descriptor. Contains no CUDA driver/tensor dependency.
+//! FP4 launch descriptors, independent of CUDA APIs and tensor storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fp4Recipe {
-    pub scalar: &'static str,
-    pub cast: &'static str,
-    pub quantize: &'static str,
-    pub reference: &'static str,
-    pub tiled: &'static str,
-    pub mx_vec: [&'static str; 8],
-    pub mx_mat: &'static str,
-    pub mx_moe: &'static str,
+pub struct Fp4Recipe<S = &'static str> {
+    pub scalar: S,
+    pub cast: S,
+    pub quantize: S,
+    pub reference: S,
+    pub tiled: S,
+    pub mx_vec: [S; 8],
+    pub mx_mat: S,
+    pub mx_moe: S,
     pub auto_cc: u32,
     pub min_dp4a_cc: u32,
     pub auto_min_n: usize,
@@ -23,7 +23,35 @@ pub struct Fp4Recipe {
     pub tile_m: usize,
 }
 
-pub const S31_FP4: Fp4Recipe = Fp4Recipe {
+impl<S: AsRef<str>> Fp4Recipe<S> {
+    pub fn borrowed(&self) -> Fp4Recipe<&str> {
+        Fp4Recipe {
+            scalar: self.scalar.as_ref(),
+            cast: self.cast.as_ref(),
+            quantize: self.quantize.as_ref(),
+            reference: self.reference.as_ref(),
+            tiled: self.tiled.as_ref(),
+            mx_vec: self.mx_vec.each_ref().map(AsRef::as_ref),
+            mx_mat: self.mx_mat.as_ref(),
+            mx_moe: self.mx_moe.as_ref(),
+            auto_cc: self.auto_cc,
+            min_dp4a_cc: self.min_dp4a_cc,
+            auto_min_n: self.auto_min_n,
+            auto_min_k: self.auto_min_k,
+            auto_min_batch: self.auto_min_batch,
+            scalar_threads: self.scalar_threads,
+            cast_threads: self.cast_threads,
+            quant_threads: self.quant_threads,
+            warp: self.warp,
+            matrix_warps: self.matrix_warps,
+            tile_n: self.tile_n,
+            tile_m: self.tile_m,
+        }
+    }
+}
+
+#[cfg(test)]
+const FP4_FIXTURE: Fp4Recipe = Fp4Recipe {
     scalar: "nvfp4_arch_e6_w4a16_scalar",
     cast: "nvfp4_arch_e6_f16_to_f32",
     quantize: "quantize_q8_1",
@@ -56,14 +84,14 @@ pub const S31_FP4: Fp4Recipe = Fp4Recipe {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fp4Launch {
-    pub symbol: &'static str,
+pub struct Fp4Launch<'a> {
+    pub symbol: &'a str,
     pub grid: (u32, u32, u32),
     pub block: (u32, u32, u32),
 }
 
-impl Fp4Recipe {
-    pub fn symbols(self) -> impl Iterator<Item = &'static str> {
+impl<'a> Fp4Recipe<&'a str> {
+    pub fn symbols(self) -> impl Iterator<Item = &'a str> {
         [
             self.scalar,
             self.cast,
@@ -82,11 +110,7 @@ impl Fp4Recipe {
             && k >= self.auto_min_k
             && batch >= self.auto_min_batch
     }
-    fn flat(
-        symbol: &'static str,
-        elements: usize,
-        threads: u32,
-    ) -> Result<Fp4Launch, &'static str> {
+    fn flat(symbol: &'a str, elements: usize, threads: u32) -> Result<Fp4Launch<'a>, &'static str> {
         if elements == 0 || elements > i32::MAX as usize {
             return Err("FP4 flat launch outside ABI");
         }
@@ -96,13 +120,13 @@ impl Fp4Recipe {
             block: (threads, 1, 1),
         })
     }
-    pub fn scalar_plan(self, elements: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn scalar_plan(self, elements: usize) -> Result<Fp4Launch<'a>, &'static str> {
         Self::flat(self.scalar, elements, self.scalar_threads)
     }
-    pub fn cast_plan(self, elements: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn cast_plan(self, elements: usize) -> Result<Fp4Launch<'a>, &'static str> {
         Self::flat(self.cast, elements, self.cast_threads)
     }
-    pub fn quant_plan(self, padded: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn quant_plan(self, padded: usize, batch: usize) -> Result<Fp4Launch<'a>, &'static str> {
         if padded == 0
             || padded > i32::MAX as usize
             || !padded.is_multiple_of(self.quant_threads as usize)
@@ -127,7 +151,7 @@ impl Fp4Recipe {
         tiled: bool,
         n: usize,
         batch: usize,
-    ) -> Result<Fp4Launch, &'static str> {
+    ) -> Result<Fp4Launch<'a>, &'static str> {
         if n == 0
             || n > i32::MAX as usize
             || batch == 0
@@ -151,7 +175,30 @@ impl Fp4Recipe {
             block: (self.warp, self.matrix_warps, 1),
         })
     }
-    pub fn mx_vector(self, rows: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn mxfp4(self) -> MxFp4Recipe<'a> {
+        MxFp4Recipe {
+            vector: self.mx_vec,
+            matrix: self.mx_mat,
+            indexed: self.mx_moe,
+            warp: self.warp,
+            matrix_warps: self.matrix_warps,
+        }
+    }
+}
+
+/// The traditional producer only needs the MXFP4 subset. NVFP4 selection
+/// thresholds are catalogue metadata and are not defaults for classic CUDA.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MxFp4Recipe<'a> {
+    pub vector: [&'a str; 8],
+    pub matrix: &'a str,
+    pub indexed: &'a str,
+    pub warp: u32,
+    pub matrix_warps: u32,
+}
+
+impl<'a> MxFp4Recipe<'a> {
+    pub fn mx_vector(self, rows: usize, batch: usize) -> Result<Fp4Launch<'a>, &'static str> {
         if rows == 0 || rows > i32::MAX as usize || !(1..=8).contains(&batch) {
             return Err("MXFP4 vector launch outside ABI");
         }
@@ -163,17 +210,17 @@ impl Fp4Recipe {
             (rows.div_ceil(2), 2)
         };
         Ok(Fp4Launch {
-            symbol: self.mx_vec[batch - 1],
+            symbol: self.vector[batch - 1],
             grid: (x as u32, 1, 1),
             block: (self.warp, warps, 1),
         })
     }
-    pub fn mx_matrix(self, rows: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn mx_matrix(self, rows: usize, batch: usize) -> Result<Fp4Launch<'a>, &'static str> {
         if rows == 0 || rows > i32::MAX as usize || batch == 0 || batch > 65535 {
             return Err("MXFP4 matrix launch outside ABI");
         }
         Ok(Fp4Launch {
-            symbol: self.mx_mat,
+            symbol: self.matrix,
             grid: (rows as u32, batch as u32, 1),
             block: (self.warp, self.matrix_warps, 1),
         })
@@ -183,12 +230,12 @@ impl Fp4Recipe {
         rows: usize,
         batch: usize,
         topk: usize,
-    ) -> Result<Fp4Launch, &'static str> {
+    ) -> Result<Fp4Launch<'a>, &'static str> {
         let mut p = self.mx_matrix(rows, batch)?;
         if topk == 0 || topk > 65535 {
             return Err("MXFP4 indexed launch outside ABI");
         }
-        p.symbol = self.mx_moe;
+        p.symbol = self.indexed;
         p.grid.2 = topk as u32;
         Ok(p)
     }
@@ -199,7 +246,7 @@ mod tests {
     use super::*;
     #[test]
     fn dkr_fp4_recipe_legacy_geometry() {
-        let r = S31_FP4;
+        let r = FP4_FIXTURE;
         for cc in [60, 61, 75, 80] {
             for n in [1, 511, 512, 513, 4096] {
                 for k in [32, 1023, 1024, 4096] {
@@ -230,15 +277,15 @@ mod tests {
         assert_eq!(r.quant_plan(512, 9).unwrap().grid, (2, 9, 1));
         assert!(r.quant_plan(513, 9).is_err());
         for batch in 1..=8 {
-            let p = r.mx_vector(65, batch).unwrap();
+            let p = r.mxfp4().mx_vector(65, batch).unwrap();
             assert_eq!(p.symbol, format!("mul_mat_vec_mxfp4_q8_1_cuda{batch}"));
             assert_eq!(p.grid.0, if batch == 1 { 65 } else { 33 });
             assert_eq!(p.block.1, if batch <= 4 { 4 } else { 2 });
         }
-        assert_eq!(r.mx_matrix(65, 17).unwrap().grid, (65, 17, 1));
-        assert_eq!(r.mx_indexed(65, 17, 3).unwrap().grid, (65, 17, 3));
-        assert!(r.mx_matrix(65, 65536).is_err());
-        assert!(r.mx_vector(65, 9).is_err());
-        assert!(r.mx_indexed(65, 17, 65536).is_err());
+        assert_eq!(r.mxfp4().mx_matrix(65, 17).unwrap().grid, (65, 17, 1));
+        assert_eq!(r.mxfp4().mx_indexed(65, 17, 3).unwrap().grid, (65, 17, 3));
+        assert!(r.mxfp4().mx_matrix(65, 65536).is_err());
+        assert!(r.mxfp4().mx_vector(65, 9).is_err());
+        assert!(r.mxfp4().mx_indexed(65, 17, 65536).is_err());
     }
 }

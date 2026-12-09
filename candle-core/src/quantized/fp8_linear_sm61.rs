@@ -7,5 +7,9 @@ pub use super::fp8_linear::{
 /// Historical helper retained for source compatibility. The generic executor
 /// does not call it; its recipe is chosen by the active catalogue.
 pub fn dp4a_launch_for_tokens(tokens: usize) -> (&'static str, usize) {
-    super::fp8_recipe::S31_FP8.matrix_symbol(true, tokens)
+    if tokens >= 4 {
+        ("fp8_sm61_dp4a_prefill4", 4)
+    } else {
+        ("fp8_sm61_dp4a_gemv", 1)
+    }
 }

@@ -18,7 +18,8 @@ pub struct RoutedRecipe {
     pub gguf_shared_base: usize,
     pub gguf_shared_limit: usize,
 }
-pub const S31_ROUTED: RoutedRecipe = RoutedRecipe {
+#[cfg(test)]
+const ROUTED_FIXTURE: RoutedRecipe = RoutedRecipe {
     max_batch: 8,
     quant_threads: 256,
     warp: 32,
@@ -61,6 +62,11 @@ pub struct GgufPlan {
     pub qcfg: Geometry,
     pub mcfg: Geometry,
 }
+pub const MMVQ_CODECS: &[&str] = &[
+    "q4_0", "q4_1", "q5_0", "q5_1", "q8_0", "q2_k", "q3_k", "q4_k", "q5_k", "q6_k",
+];
+pub const GGUF_MOE_CODECS: &[&str] = &["q8_0", "q4_k", "q2_k", "q3_k", "q5_k", "q6_k"];
+pub const GGUF_MOE_ABI: &str = "moe-gguf-warp-tail-v1";
 const LIMIT: usize = i32::MAX as usize;
 impl RoutedRecipe {
     pub fn mmvq_workspace(
@@ -94,10 +100,8 @@ impl RoutedRecipe {
         n: usize,
         batch: usize,
     ) -> Result<MmvqPlan, &'static str> {
-        if !matches!(
-            codec,
-            "q4_0" | "q4_1" | "q5_0" | "q5_1" | "q8_0" | "q2_k" | "q3_k" | "q4_k" | "q5_k" | "q6_k"
-        ) || !matches!(tag, "bf16" | "f16" | "f32")
+        if !MMVQ_CODECS.contains(&codec)
+            || !matches!(tag, "bf16" | "f16" | "f32")
             || batch == 0
             || batch > self.max_batch
             || k == 0
@@ -241,7 +245,7 @@ mod tests {
     use super::*;
     #[test]
     fn dkr_routed_recipe_legacy_geometry() {
-        let r = S31_ROUTED;
+        let r = ROUTED_FIXTURE;
         for codec in [
             "q4_0", "q4_1", "q5_0", "q5_1", "q8_0", "q2_k", "q3_k", "q4_k", "q5_k", "q6_k",
         ] {

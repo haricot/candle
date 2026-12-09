@@ -10,6 +10,7 @@ license.workspace = true
 readme = "README.md"
 
 [dependencies]
+candle-kernel-catalog = { workspace = true, optional = true }
 accelerate-src = { workspace = true, optional = true }
 byteorder = { workspace = true }
 candle-kernels = { workspace = true, optional = true }
@@ -43,6 +44,9 @@ serde_json = { workspace = true, optional = true }
 tokenizers = { workspace = true, features = ["fancy-regex"] }
 
 [dev-dependencies]
+candle-kernel-catalog = { workspace = true }
+dkr-kernel-registry = { path = "../dkr-kernel-registry" }
+sha2 = "0.10"
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }

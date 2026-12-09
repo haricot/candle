@@ -10,20 +10,22 @@ pub struct MmqTile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MmqCodec {
-    pub name: &'static str,
-    pub tiles: &'static [MmqTile],
+pub struct MmqCodec<N = &'static str, T = &'static [MmqTile]> {
+    pub name: N,
+    pub tiles: T,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MmqRecipe {
+pub struct MmqRecipe<C = &'static [MmqCodec]> {
     pub row_tile: u32,
     pub quant_padding: u32,
     pub warp: u32,
     pub max_shared_bytes: u32,
+    pub grid_x_limit: u32,
+    pub batch_limit: u32,
     pub quant_block: (u32, u32, u32),
     pub matrix_block: (u32, u32, u32),
-    pub codecs: &'static [MmqCodec],
+    pub codecs: C,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,11 +38,11 @@ pub struct MmqGeometry {
     pub matrix_shared: u32,
 }
 
-impl MmqRecipe {
+impl<C> MmqRecipe<C> {
     /// Validates shape-dependent inputs and emits only bounded kernel geometry.
     /// The producer must validate the codec/tile table against its ABI manifest
     /// and the actual exported kernel entry names at build time.
-    pub fn select(
+    pub fn select<N: AsRef<str>, T: AsRef<[MmqTile]>>(
         &self,
         codec: &str,
         rows: u32,
@@ -48,7 +50,10 @@ impl MmqRecipe {
         padded: u32,
         warp_size: i32,
         shared_limit: i32,
-    ) -> Result<MmqGeometry, &'static str> {
+    ) -> Result<MmqGeometry, &'static str>
+    where
+        C: AsRef<[MmqCodec<N, T>]>,
+    {
         if rows == 0
             || batch == 0
             || padded == 0
@@ -69,18 +74,19 @@ impl MmqRecipe {
             return Err("invalid MMQ geometry or device capability");
         }
         let pad_blocks = padded.div_ceil(self.quant_padding);
-        if pad_blocks > 65535 || batch > 65535 {
+        if pad_blocks > 65535 || batch > self.batch_limit {
             return Err("MMQ grid exceeds native ABI");
         }
         let candidate = self
             .codecs
+            .as_ref()
             .iter()
-            .find(|c| c.name == codec)
+            .find(|c| c.name.as_ref() == codec)
             .ok_or("MMQ codec not declared by package")?;
         let limit = (shared_limit as u32).min(self.max_shared_bytes);
         let mut best = None;
         let mut best_y = u32::MAX;
-        for tile in candidate.tiles {
+        for tile in candidate.tiles.as_ref() {
             if tile.width == 0 || tile.shared_bytes == 0 || tile.shared_bytes > limit {
                 continue;
             }
@@ -95,7 +101,7 @@ impl MmqRecipe {
         }
         let tile = best.ok_or("no MMQ tile fits device shared memory")?;
         let grid_x = rows.div_ceil(self.row_tile);
-        if grid_x > 65535 || best_y > 65535 {
+        if grid_x > self.grid_x_limit || best_y > 65535 {
             return Err("MMQ matrix grid exceeds CUDA limit");
         }
         Ok(MmqGeometry {
@@ -140,6 +146,8 @@ mod tests {
         quant_padding: 512,
         warp: 32,
         max_shared_bytes: 2048,
+        grid_x_limit: 65535,
+        batch_limit: 65535,
         quant_block: (128, 1, 1),
         matrix_block: (32, 8, 1),
         codecs: &CODECS,
@@ -183,5 +191,22 @@ mod tests {
         assert!(RECIPE
             .select("example", 64, 9, 65536 * 512, 32, 65536)
             .is_err());
+    }
+    #[test]
+    fn accepts_the_explicit_catalogue_grid_x_bound() {
+        let shape = ("example", 64 * 70000, 70000);
+        assert!(RECIPE
+            .select(shape.0, shape.1, shape.2, 1024, 32, 65536)
+            .is_err());
+        let wider = MmqRecipe {
+            grid_x_limit: i32::MAX as u32,
+            batch_limit: i32::MAX as u32,
+            ..RECIPE
+        };
+        let plan = wider
+            .select(shape.0, shape.1, shape.2, 1024, 32, 65536)
+            .unwrap();
+        assert_eq!(plan.matrix_grid, (70000, 2188, 1));
+        assert_eq!(plan.quant_grid, (70000, 2, 1));
     }
 }

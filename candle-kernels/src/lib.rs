@@ -251,7 +251,6 @@ mod tests {
 }
 
 pub use candle_kernel_catalog as catalog;
-pub use catalog::s31 as dkr_s31_contract;
 
 /// Static CUDA host launchers are not linked in native catalogue mode.
 pub const STATIC_FFI_ENABLED: bool = cfg!(candle_static_ffi);

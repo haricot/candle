@@ -328,7 +328,6 @@ mod external {
         if [k, padded, rows, batch]
             .iter()
             .any(|&v| v == 0 || v > i32::MAX as usize)
-            || padded.div_ceil(512) > 65535
             || rows
                 .checked_mul(batch)
                 .is_none_or(|n| n > i32::MAX as usize)

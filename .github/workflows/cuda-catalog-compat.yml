@@ -11,7 +11,6 @@ on:
       - 'candle-nn/**'
       - 'candle-kernel-catalog/**'
       - 'dkr-kernel-registry/**'
-      - 'tools/dkr-s31-builder/**'
       - 'tools/ci/check-cuda-catalog.sh'
       - '.github/workflows/cuda-catalog-compat.yml'
   workflow_dispatch:
@@ -33,11 +32,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - run: cargo check -p candle-nn --no-default-features
       - run: cargo test -p dkr-kernel-registry
-      - run: cargo test -p candle-core --test dkr_cubin_inventory
-      - run: cargo test --manifest-path tools/dkr-s31-builder/Cargo.toml
+      - run: cargo test -p candle-core --test cuda_catalogue_manifest
 
   compile:
-    name: Traditional CUDA and sealed V1 (no GPU)
+    name: Traditional CUDA and sealed V2 (no GPU)
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
     env:
@@ -49,7 +47,14 @@ jobs:
           persist-credentials: false
       - run: apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl pkg-config
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-      - run: bash tools/ci/check-cuda-catalog.sh
+      - name: Fetch pinned host-only catalogue fixture
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: haricot/candle
+          ref: 7e32714555bfa56414bb66ad2b90ea8728dcd02f
+          path: .cuda-fixtures
+          persist-credentials: false
+      - run: bash tools/ci/check-cuda-catalog.sh .cuda-fixtures/tools/dkr-s31-builder/tests/fixtures/catalogue-v2-host-only.tar.gz.b64
 
   wmma-abi:
     name: WMMA PTX ABI (SM${{ matrix.cc }}, no GPU)

@@ -7,7 +7,7 @@ pub(super) enum CudaImageKey {
     // Custom names never alias a verified artifact or built-in module.
     Custom(String),
     #[cfg(feature = "cuda-kernel-catalog")]
-    Native(dkr_kernel_registry::ArtifactKey, Option<&'static str>),
+    Native(dkr_kernel_registry::ArtifactKey, Option<String>),
     #[cfg(feature = "cuda-kernel-catalog")]
     Typed(dkr_kernel_registry::ArtifactKey, Option<String>),
 }
@@ -17,7 +17,7 @@ pub(super) enum CudaImageKeyRef<'a> {
     Builtin(&'a usize),
     Custom(&'a str),
     #[cfg(feature = "cuda-kernel-catalog")]
-    Native(&'a dkr_kernel_registry::ArtifactKey, Option<&'static str>),
+    Native(&'a dkr_kernel_registry::ArtifactKey, Option<&'a str>),
     #[cfg(feature = "cuda-kernel-catalog")]
     Typed(&'a dkr_kernel_registry::ArtifactKey, Option<&'a str>),
 }
@@ -32,7 +32,7 @@ impl CacheKeyIdentity for CudaImageKey {
             Self::Builtin(i) => CudaImageKeyRef::Builtin(i),
             Self::Custom(name) => CudaImageKeyRef::Custom(name),
             #[cfg(feature = "cuda-kernel-catalog")]
-            Self::Native(key, image) => CudaImageKeyRef::Native(key, *image),
+            Self::Native(key, image) => CudaImageKeyRef::Native(key, image.as_deref()),
             #[cfg(feature = "cuda-kernel-catalog")]
             Self::Typed(key, image) => CudaImageKeyRef::Typed(key, image.as_deref()),
         }
@@ -70,14 +70,14 @@ impl CudaImageKeyRef<'_> {
             Self::Builtin(i) => CudaImageKey::Builtin(*i),
             Self::Custom(name) => CudaImageKey::Custom(name.to_owned()),
             #[cfg(feature = "cuda-kernel-catalog")]
-            Self::Native(k, c) => CudaImageKey::Native(k.clone(), c),
+            Self::Native(k, c) => CudaImageKey::Native(k.clone(), c.map(str::to_owned)),
             #[cfg(feature = "cuda-kernel-catalog")]
             Self::Typed(k, c) => CudaImageKey::Typed(k.clone(), c.map(str::to_owned)),
         }
     }
 }
 
-#[cfg(all(test, feature = "cuda-kernel-catalog", feature = "cuda-kernel-catalog"))]
+#[cfg(all(test, feature = "cuda-kernel-catalog"))]
 #[test]
 fn cuda_image_cache_keeps_format_domain_and_target_separate() {
     use dkr_kernel_registry::VerifiedArtifact;
@@ -96,9 +96,9 @@ fn cuda_image_cache_keeps_format_domain_and_target_separate() {
         std::collections::HashSet::from([
             CudaImageKey::Builtin(0),
             CudaImageKey::Native(key(80), None),
-            CudaImageKey::Native(key(80), Some("aa")),
-            CudaImageKey::Native(key(80), Some("bb")),
-            CudaImageKey::Native(key(61), Some("aa")),
+            CudaImageKey::Native(key(80), Some("aa".into())),
+            CudaImageKey::Native(key(80), Some("bb".into())),
+            CudaImageKey::Native(key(61), Some("aa".into())),
             CudaImageKey::Typed(key(80), Some("aa".into())),
         ])
         .len(),

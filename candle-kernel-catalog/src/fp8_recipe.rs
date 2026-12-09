@@ -1,13 +1,12 @@
 //! Pure host-launch ABI for the F8E native package.
 //! Shared by the catalogue producer, build verifier and generic executor.
-//! The S3.1 descriptor below is a frozen legacy package adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fp8Recipe {
-    pub simt_gemv: &'static str,
-    pub simt_prefill: &'static str,
-    pub dp4a_gemv: &'static str,
-    pub dp4a_prefill: &'static str,
-    pub quantize: &'static str,
+pub struct Fp8Recipe<S = &'static str> {
+    pub simt_gemv: S,
+    pub simt_prefill: S,
+    pub dp4a_gemv: S,
+    pub dp4a_prefill: S,
+    pub quantize: S,
     pub prefill_tokens: usize,
     pub rows_per_block: usize,
     pub threads: u32,
@@ -15,7 +14,25 @@ pub struct Fp8Recipe {
     pub groups: [usize; 3],
 }
 
-pub const S31_FP8: Fp8Recipe = Fp8Recipe {
+impl<S: AsRef<str>> Fp8Recipe<S> {
+    pub fn borrowed(&self) -> Fp8Recipe<&str> {
+        Fp8Recipe {
+            simt_gemv: self.simt_gemv.as_ref(),
+            simt_prefill: self.simt_prefill.as_ref(),
+            dp4a_gemv: self.dp4a_gemv.as_ref(),
+            dp4a_prefill: self.dp4a_prefill.as_ref(),
+            quantize: self.quantize.as_ref(),
+            prefill_tokens: self.prefill_tokens,
+            rows_per_block: self.rows_per_block,
+            threads: self.threads,
+            k_alignment: self.k_alignment,
+            groups: self.groups,
+        }
+    }
+}
+
+#[cfg(test)]
+const FP8_FIXTURE: Fp8Recipe = Fp8Recipe {
     simt_gemv: "fp8_sm61_w8a16_gemv",
     simt_prefill: "fp8_sm61_w8a16_prefill4",
     dp4a_gemv: "fp8_sm61_dp4a_gemv",
@@ -29,14 +46,14 @@ pub const S31_FP8: Fp8Recipe = Fp8Recipe {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Fp8Launch {
-    pub symbol: &'static str,
+pub struct Fp8Launch<'a> {
+    pub symbol: &'a str,
     pub grid: (u32, u32, u32),
     pub block: (u32, u32, u32),
 }
 
-impl Fp8Recipe {
-    pub fn symbols(self) -> [&'static str; 5] {
+impl<'a> Fp8Recipe<&'a str> {
+    pub fn symbols(self) -> [&'a str; 5] {
         [
             self.simt_gemv,
             self.simt_prefill,
@@ -46,7 +63,7 @@ impl Fp8Recipe {
         ]
     }
 
-    pub fn matrix_symbol(self, dp4a: bool, tokens: usize) -> (&'static str, usize) {
+    pub fn matrix_symbol(self, dp4a: bool, tokens: usize) -> (&'a str, usize) {
         match (dp4a, tokens >= self.prefill_tokens) {
             (false, false) => (self.simt_gemv, 1),
             (false, true) => (self.simt_prefill, self.prefill_tokens),
@@ -55,7 +72,12 @@ impl Fp8Recipe {
         }
     }
 
-    pub fn matrix(self, dp4a: bool, tokens: usize, rows: usize) -> Result<Fp8Launch, &'static str> {
+    pub fn matrix(
+        self,
+        dp4a: bool,
+        tokens: usize,
+        rows: usize,
+    ) -> Result<Fp8Launch<'a>, &'static str> {
         if tokens == 0 || tokens > 65535 || rows == 0 || rows > i32::MAX as usize {
             return Err("F8E matrix launch dimensions outside ABI");
         }
@@ -76,7 +98,7 @@ impl Fp8Recipe {
         tokens: usize,
         k: usize,
         group: usize,
-    ) -> Result<Fp8Launch, &'static str> {
+    ) -> Result<Fp8Launch<'a>, &'static str> {
         if tokens == 0
             || tokens > 65535
             || k == 0
@@ -103,7 +125,7 @@ mod tests {
     use super::*;
     #[test]
     fn dkr_fp8_recipe_legacy_geometry() {
-        let r = S31_FP8;
+        let r = FP8_FIXTURE;
         for tokens in [1, 2, 3, 4, 5, 8, 16, 127, 65535] {
             for rows in [1, 4, 5, 127, 4096] {
                 for dp4a in [false, true] {

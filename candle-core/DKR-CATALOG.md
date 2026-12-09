@@ -1,88 +1,55 @@
-# CUDA kernel catalogue (migration)
+# CUDA kernel catalogue
 
-- Use `cuda` for Candle's traditional built-in kernels. It does not need a
-  catalogue or an input bundle.
-- Use `cuda-kernel-catalog` for verified native and typed images. This is the
-  only catalogue feature; use it on the consuming Candle crate. Catalogue
-  builds contain neither built-in PTX nor the traditional static CUDA archive.
-- Without embedded input, set `CANDLE_CUDA_KERNEL_CATALOG_DIR` to an absolute
-  path to the trusted native catalogue at runtime. The historical
-  `CANDLE_DKR_S31_DIR` is an alias; if both are set, use the same path in both.
-  A missing, incomplete or incompatible catalogue is an error, not a request
-  for built-in kernels.
-- To seal a catalogue at build time, set `DKR_EMBED_NATIVE_DIR`. Optional
-  `DKR_EMBED_CUBIN_DIR` adds verified CUBIN images. Sealed builds reject both
-  runtime directory variables, even when they point to the original directory.
-  The S5.5 MMQ, recipes and attestation inputs below are specific to the V1
-  adapter, not requirements for generic image admission.
+- `cuda` builds Candle's traditional built-in kernels. It does not require
+  a catalogue.
+- `cuda-kernel-catalog` consumes verified CUDA images without invoking the
+  traditional producer or compiling its static CUDA archive.
 
-**Migration from old feature names:** remove `cuda-dkr-*` and
-`cuda-legacy-*` from consumers. Select either traditional `cuda` or
-`cuda-kernel-catalog` plus the matching input bundle. The old hybrid and
-typed-only feature combinations are not modes of this branch. The software
-BF16, FP8 and NVFP4 variants remain available in the qualified SM61 catalogue;
-the ordinary CUDA producer no longer accepts feature switches for them.
+Set `CANDLE_CUDA_KERNEL_CATALOG_DIR` to an absolute, trusted V2 directory for
+filesystem loading. Alternatively, set `CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR`
+during the Cargo build to make a sealed copy; a sealed binary rejects runtime
+redirection. There is no implicit fallback for an absent index, an unknown ABI,
+a mismatched device target or invalid image metadata.
 
-### Admission and legacy compatibility
+## Producer/consumer contract
 
-The common admission layer checks a declared exact target, a complete
-inventory of unique families, verified image bytes, and that symbol-map
-references exist in the PTX. It has no list of supported GPU architectures,
-kernel families, or launch geometries. Build-time embedding and runtime
-loading use the same inventory and identity rules. The CUBIN companion must
-cover the verified PTX inventory with matching target and per-image provenance;
-the assembler version is provenance, not a hard-coded CUDA version.
+The mandatory `native-catalog.json` declares schema
+`CANDLE-CUDA-KERNEL-CATALOG-V2`, the Candle host ABI `candle.native.ptx.v1`,
+an exact `target_cc`, an `image_policy`, the complete image inventory, and
+`recipes` and `mmq` launch data. Family files are
+`<family>/<family>.ptx` and, when declared, `<family>/<family>.cubin`.
+Each image is bound to this manifest by SHA-256; CUBIN also declares its size.
+Candle validates the inventory, actual PTX entries and host ABI widths. It
+does not infer launch choices from the architecture. Metadata is trusted
+producer output; SHA-256 detects changes to the images and is not a signature
+authenticating the producer.
 
-The S3.1 adapter still owns the historical SM61 launch ABI: target, family
-set, source and flags, symbol rules, and the S5.5 companion receipt checks.
-The same indexed and older index-less bundles are accepted without a format
-or manifest rewrite. An absent index selects S3.1 for compatibility; an
-invalid or unknown index does not fall back. The structural tests can admit
-synthetic inventories for other targets, but a new real native catalogue
-still requires its own registered ABI adapter and qualification. Do not
-relabel a V1 SM61 bundle to make it load on a different architecture.
+- `ptx`: PTX only.
+- `cubin-only`: verified CUBIN is mandatory, including at module load.
+- `cubin-preferred`: both verified representations are required. The
+  default is CUBIN, with retry of verified PTX only on a module or entrypoint
+  admission error before launch. `CANDLE_DKR_IMAGE_MODE=cubin` forbids retry;
+  `CANDLE_DKR_IMAGE_MODE=ptx` requests the verified PTX explicitly.
 
-The producer can run separately: Candle reads its artifacts and receipt files
-without invoking a producer or reading its source and qualification tools.
-The GPU-free CI checks CPU, classic CUDA compilation, filesystem catalogue
-compilation, both variants of a sealed V1 bundle, and rejection of an unknown
-or malformed index and a modified PTX artifact. The compilation job requires
-CUDA 12.9 but never runs a kernel; reproduce it with
-`bash tools/ci/check-cuda-catalog.sh`. The host policy checks can run without
-the toolkit: `cargo test -p candle-core --test dkr_cubin_inventory`.
+### Migrating a V1 deployment
 
-For an existing, qualified S5.5c bundle, keep the artifacts unchanged and
-point all paths to that same bundle's data:
+Run [the offline V1 converter](https://github.com/haricot/candle/tree/7e32714555bfa56414bb66ad2b90ea8728dcd02f/tools/dkr-s31-builder#convert-existing-v1-bundles-for-the-generic-consumer)
+from the separate tooling branch into a fresh output directory. It verifies
+the old index or the original indexless packages and the supplied CUBIN and
+companion receipts. It copies image bytes unchanged and writes the new
+metadata, including the original launch policy. It never runs NVCC or ptxas.
+Candle does not read the V1 format, `CANDLE_DKR_S31_DIR` or the separate
+`DKR_EMBED_*` paths. Point Candle only at the converted directory:
 
 ```sh
-DKR_EMBED_NATIVE_DIR=/absolute/path/to/native \
-DKR_EMBED_CUBIN_DIR=/absolute/path/to/cubins-inventory \
-DKR_EMBED_S55_MMQ_DIR=/absolute/path/to/bundle/mmq \
-DKR_EMBED_S55B_RECIPES_DIR=/absolute/path/to/bundle/recipes \
-DKR_EMBED_S55C_CUDAFORGE_DIR=/absolute/path/to/bundle \
-cargo check -p candle-nn --features cuda-kernel-catalog
+CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR=/absolute/path/to/converted \
+  cargo check -p candle-nn --features cuda-kernel-catalog
 ```
 
-This checks admission and the Rust build, not kernel execution. The native
-bundle does not cover cuTile routing alignment or traditional WMMA launchers.
-The traditional cuTile build now loads its two routing-alignment kernels as
-PTX through Candle's driver cache instead of linking a host launcher. The
-frozen SM61 bundle is unchanged; use traditional CUDA for cuTile.
-
-For the cuTile alignment change, the direct driver launch retains both original
-kernel launch geometries and the original scatter order guarantees. Check the
-generated entry ABI with:
-
-```sh
-cargo test --manifest-path candle-kernels/Cargo.toml --features cutile moe_alignment_ptx_entry_parameter_widths
-```
-
-On a CUDA GPU supported by the selected toolkit, the dedicated regression
-test also checks offset views, inactive routes, expert bins and padding:
-
-```sh
-cargo test -p candle-nn --features cutile --lib alignment_ptx_routes_offset_views_and_preserves_padding -- --ignored
-```
+The CI builds both modes on a CPU runner and feeds a pinned host-only V2
+fixture to the catalogue path. Its PTX bodies are empty; it is not deployable.
+The workflow checks that missing, old, unknown or malformed metadata and
+changed image bytes are rejected. No hardware qualification is implied.
 
 ### U2 WMMA dispatch and upstream qualification
 
@@ -124,27 +91,9 @@ device; use a different name for different PTX. The
 `cuda-kernel-catalog` feature also exposes the typed transport. Transformers
 and PyO3 forward the same feature.
 
-The Rust package `candle-kernel-catalog` holds the host-side S3.1 ABI and
-launch recipes shared by the producer, build verifier and runtime. It has
-no dependencies. The CPU build of `candle-core` omits this package and
-the catalogue verifier. The `cuda-kernel-catalog` feature remains the
-application entry point.
-
-The SM61 production profile is still frozen. Its standalone bundler can
-verify and repackage a relocated sealed inventory using the exported
-profile; see the [builder documentation](../tools/dkr-s31-builder/README.md).
-Relocation does not requalify it for another architecture.
-
-### What still needs the V1 adapter
-
-- `dkr_s31.rs` is the active native provider for existing S3.1 bundles. The
-  architecture-independent checks do not replace its launch ABI.
-- `dkr_s55b_build.rs` verifies and emits the optional typed recipes in sealed
-  S5.5b/S5.5c bundles. Plain V1 PTX/CUBIN admission does not require these
-  receipts. Ordinary CUDA and CPU builds do not run the verifier.
-- `tools/dkr-s31-builder` produces or reconstitutes these artifacts; CI also
-  uses it to generate V1 fixtures. It does not need to be deployed with Candle.
-  The consumer can build or load existing bundles without the producer tools.
+The Rust package `candle-kernel-catalog` describes typed launch recipes
+shared by the build verifier and runtime. It does not contain a CUDA
+architecture profile. The CPU build does not use this verifier.
 
 ### GGUF WMMA prefill coverage
 
