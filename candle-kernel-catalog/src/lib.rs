@@ -4,3 +4,10 @@ pub mod bf16_recipe;
 pub mod fp4_recipe;
 pub mod fp8_recipe;
 pub mod routed_recipe;
+
+pub mod mmq_recipe;
+pub mod native_admission;
+mod registry;
+pub mod telemetry;
+
+pub use registry::*;

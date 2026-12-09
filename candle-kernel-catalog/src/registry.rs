@@ -1,13 +1,9 @@
-//! Dependency-neutral DKR transport, logical registry and bounded plan cache.
+//! Dependency-neutral CUDA image transport, logical registry and bounded plan cache.
 //! No tensor framework, CUDA driver, environment selection or launch ABI here.
 //! Adapters remain responsible for semantic manifests and actual launch arguments.
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-
-pub mod mmq_recipe;
-pub mod native_admission;
-pub mod telemetry;
 
 pub const NATIVE_ABI: &str = "candle.native.ptx.v1";
 pub const TYPED_ABI: &str = "dkr.typed.v1";
@@ -49,7 +45,7 @@ impl<T> Registry<T> {
                 e.insert(value);
                 Ok(())
             }
-            Entry::Occupied(e) => Err(format!("duplicate DKR registry key {:?}", e.key())),
+            Entry::Occupied(e) => Err(format!("duplicate CUDA registry key {:?}", e.key())),
         }
     }
     pub fn get(&self, key: &RegistryKey) -> Option<&T> {
@@ -242,7 +238,7 @@ impl VerifiedArtifact {
     pub fn admit_exact_target(&self, device_cc: u32) -> Result<(), String> {
         if self.key.target_cc() != device_cc {
             return Err(format!(
-                "DKR native package target sm_{} does not admit device sm_{}",
+                "CUDA catalogue target sm_{} does not admit device sm_{}",
                 self.key.target_cc(),
                 device_cc
             ));
@@ -293,9 +289,9 @@ impl<K: Eq, P, const N: usize> PlanCache<K, P, N> {
         prepare: impl FnOnce() -> Result<P, E>,
         launch: impl FnOnce(&P) -> Result<T, E>,
     ) -> Result<T, E> {
-        use telemetry::Event;
+        use crate::telemetry::{self, Event};
         let evidence = telemetry::handle(abi, operation, "", "", 0);
-        assert!(N > 0, "zero DKR plan cache capacity");
+        assert!(N > 0, "zero kernel plan cache capacity");
         if self.entries.front().is_none_or(|(k, _)| k != &key) {
             let entry = if let Some(i) = self.entries.iter().position(|(k, _)| k == &key) {
                 evidence.record(Event::PlanHit);

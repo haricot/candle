@@ -1,8 +1,8 @@
 // Adapted from https://github.com/guoqingbao/attention.rs/blob/main/src/moe.rs
+#[cfg(feature = "cuda-kernel-catalog")]
+mod catalogue;
 #[cfg(feature = "cutile")]
 pub mod cutile;
-#[cfg(feature = "cuda-kernel-catalog")]
-mod dkr_moe;
 #[cfg(test)]
 mod wmma_benchmark;
 #[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
@@ -212,8 +212,8 @@ fn moe_gemm_impl(
         input
             .device()
             .as_cuda_device()?
-            .dkr_moe_admit(false, input.dtype())?;
-        dkr_moe::simt(
+            .catalogue_moe_admit(false, input.dtype())?;
+        catalogue::simt(
             input,
             weights,
             topk_weights,
@@ -504,8 +504,8 @@ fn moe_gemm_gguf_impl(
         input
             .device()
             .as_cuda_device()?
-            .dkr_moe_admit(true, input.dtype())?;
-        dkr_moe::gguf(
+            .catalogue_moe_admit(true, input.dtype())?;
+        catalogue::gguf(
             input,
             weights,
             topk_weights,

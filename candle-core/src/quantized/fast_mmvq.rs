@@ -169,7 +169,7 @@ fn plain_launcher_f32(dtype: GgmlDType) -> Option<PlainLauncher> {
 // No host-side CUDA runtime launcher is needed on the selected path.
 #[cfg(feature = "cuda-kernel-catalog")]
 #[allow(clippy::too_many_arguments)]
-fn try_dkr_launch(
+fn try_catalogue_launch(
     dev: &CudaDevice,
     dtype: GgmlDType,
     input_dtype: DType,
@@ -205,7 +205,8 @@ fn try_dkr_launch(
         DType::F32 => "f32",
         _ => return Ok(false),
     };
-    let (quant, mat, qcfg, mcfg) = dev.dkr_mmvq_plan(codec, tag, k, k_padded, nrows, batch)?;
+    let (quant, mat, qcfg, mcfg) =
+        dev.catalogue_mmvq_plan(codec, tag, k, k_padded, nrows, batch)?;
     let k_i32 = k as i32;
     let padded_i32 = k_padded as i32;
     let rows_i32 = nrows as i32;
@@ -265,7 +266,7 @@ pub fn try_fwd(
     }
     let dev = qstorage.device();
     #[cfg(feature = "cuda-kernel-catalog")]
-    let max_batch = dev.dkr_mmvq_max_batch();
+    let max_batch = dev.catalogue_mmvq_max_batch();
     #[cfg(not(feature = "cuda-kernel-catalog"))]
     let max_batch = MMVQ_MAX_BATCH;
     if b_size == 0 || b_size > max_batch {
@@ -286,7 +287,8 @@ pub fn try_fwd(
         (padded, blocks, b_size * blocks * Q8_1_TYPE_SIZE)
     };
     #[cfg(feature = "cuda-kernel-catalog")]
-    let (k_padded, num_blocks_per_row, scratch_bytes) = dev.dkr_mmvq_workspace(k, nrows, b_size)?;
+    let (k_padded, num_blocks_per_row, scratch_bytes) =
+        dev.catalogue_mmvq_workspace(k, nrows, b_size)?;
 
     let (scratch_ptr, _workspace_guard) = workspace_ensure(dev, scratch_bytes)?;
     let scratch_ptr = scratch_ptr as *mut std::ffi::c_void;
@@ -312,7 +314,7 @@ pub fn try_fwd(
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
             #[cfg(feature = "cuda-kernel-catalog")]
-            let launched = try_dkr_launch(
+            let launched = try_catalogue_launch(
                 dev,
                 w_dtype,
                 input_dtype,
@@ -373,7 +375,7 @@ pub fn try_fwd(
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
             #[cfg(feature = "cuda-kernel-catalog")]
-            let launched = try_dkr_launch(
+            let launched = try_catalogue_launch(
                 dev,
                 w_dtype,
                 input_dtype,
@@ -434,7 +436,7 @@ pub fn try_fwd(
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
             #[cfg(feature = "cuda-kernel-catalog")]
-            let launched = try_dkr_launch(
+            let launched = try_catalogue_launch(
                 dev,
                 w_dtype,
                 input_dtype,

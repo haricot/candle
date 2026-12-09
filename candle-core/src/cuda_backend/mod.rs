@@ -24,9 +24,9 @@ use candle_kernels::catalog::routed_recipe;
 mod device;
 mod error;
 mod utils;
-pub use device::{CudaDevice, CudaFunc, DeviceId};
 #[cfg(feature = "cuda-kernel-catalog")]
-pub use dkr_kernel_registry::telemetry as dkr_telemetry;
+pub use candle_kernel_catalog::telemetry as cuda_kernel_telemetry;
+pub use device::{CudaDevice, CudaFunc, DeviceId};
 pub use error::{CudaError, WrapErr};
 pub use utils::{Map1, Map1Any, Map2, Map2Any, Map2InPlace, Map3, S};
 

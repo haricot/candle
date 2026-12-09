@@ -1,4 +1,4 @@
-use dkr_kernel_registry::telemetry::{Event, Recorder};
+use candle_kernel_catalog::telemetry::{Event, Recorder};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

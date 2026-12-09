@@ -275,8 +275,8 @@ mod external {
 
     const PLAN_CAPACITY: usize = 64;
     thread_local! {
-        static PLANS: std::cell::RefCell<dkr_kernel_registry::PlanCache<Key,Plan,PLAN_CAPACITY>> =
-            const { std::cell::RefCell::new(dkr_kernel_registry::PlanCache::new()) };
+        static PLANS: std::cell::RefCell<candle_kernel_catalog::PlanCache<Key,Plan,PLAN_CAPACITY>> =
+            const { std::cell::RefCell::new(candle_kernel_catalog::PlanCache::new()) };
     }
 
     fn prepare(dev: &CudaDevice, key: Key) -> Result<Plan> {
@@ -299,9 +299,9 @@ mod external {
             DsLayout::D2S6 => "D2S6",
         };
         let (matrix_key, qcfg, mcfg) =
-            dev.dkr_mmq_configs(codec, key.rows as u32, key.batch as u32, key.padded as u32)?;
-        let quant = dev.dkr_mmq_func("mmq_quantize", layout)?;
-        let mat = dev.dkr_mmq_func(&format!("mmq_instance_{codec}"), &matrix_key)?;
+            dev.catalogue_mmq_configs(codec, key.rows as u32, key.batch as u32, key.padded as u32)?;
+        let quant = dev.catalogue_mmq_func("mmq_quantize", layout)?;
+        let mat = dev.catalogue_mmq_func(&format!("mmq_instance_{codec}"), &matrix_key)?;
         Ok(Plan {
             quant,
             mat,
@@ -336,7 +336,7 @@ mod external {
                 .checked_mul(batch)
                 .is_none_or(|n| n > i32::MAX as usize)
         {
-            crate::bail!("DKR MMQ geometry exceeds native ABI");
+            crate::bail!("CUDA catalogue MMQ geometry exceeds native ABI");
         }
         let key = Key {
             device: dev.id(),
@@ -348,7 +348,7 @@ mod external {
         };
         PLANS.with(|slot| -> Result<()> {
             slot.borrow_mut().with_plan_for(
-                dkr_kernel_registry::NATIVE_ABI,
+                candle_kernel_catalog::NATIVE_ABI,
                 "fast_mmq",
                 key,
                 || prepare(dev, key),
@@ -619,14 +619,14 @@ pub fn try_fwd(
                 }
 
                 #[cfg(feature = "cuda-kernel-catalog")]
-                dkr_kernel_registry::telemetry::handle(
-                    dkr_kernel_registry::NATIVE_ABI,
+                candle_kernel_catalog::telemetry::handle(
+                    candle_kernel_catalog::NATIVE_ABI,
                     "fast_mmq",
                     "static_ffi",
                     "",
                     0,
                 )
-                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+                .record(candle_kernel_catalog::telemetry::Event::FallbackSelected);
                 Ok(())
             }
         },

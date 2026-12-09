@@ -101,16 +101,16 @@ fn sm61_simt_decode_weighted_fp16() -> Result<()> {
 
 #[cfg(feature = "cuda-kernel-catalog")]
 #[test]
-#[ignore = "requires a selected verified native DKR catalogue"]
-fn dkr_routed_gguf_moe_cuda() -> Result<()> {
+#[ignore = "requires a selected verified native CUDA catalogue"]
+fn catalogue_routed_gguf_moe_cuda() -> Result<()> {
     use candle::quantized::{GgmlDType, QTensor};
     use candle_nn::moe::moe_gemm_gguf;
     let gpu = Device::new_cuda(0)?;
     let dev = gpu.as_cuda_device()?;
     // This test only qualifies the native route. Static FFI has its own tests.
     assert!(
-        dev.dkr_moe_enabled(),
-        "set the native DKR catalogue for GGUF MoE qualification"
+        dev.cuda_kernel_catalogue_enabled(),
+        "set the native CUDA catalogue for GGUF MoE qualification"
     );
     let (e, n, k) = (2usize, 5usize, 256usize);
     let weights = (0..e * n * k)
@@ -129,18 +129,18 @@ fn dkr_routed_gguf_moe_cuda() -> Result<()> {
         assert!((v - expected).abs() < 0.5, "GGUF MoE row {} got {v}", i / n);
     }
     // A selected native SIMT FP16 catalogue cannot dispatch BF16 via static FFI.
-    assert!(dev.dkr_moe_admit(false, DType::BF16).is_err());
+    assert!(dev.catalogue_moe_admit(false, DType::BF16).is_err());
     Ok(())
 }
 
 #[cfg(feature = "cuda-kernel-catalog")]
 #[test]
 #[ignore = "SM61 headless archive only: six native GGUF MoE codecs"]
-fn dkr_s52_gguf_moe_six_codecs() -> Result<()> {
+fn catalogue_gguf_moe_six_codecs() -> Result<()> {
     use candle::quantized::{GgmlDType, QTensor};
     use candle_nn::moe::moe_gemm_gguf;
     let gpu = Device::new_cuda(0)?;
-    assert!(gpu.as_cuda_device()?.dkr_moe_enabled());
+    assert!(gpu.as_cuda_device()?.cuda_kernel_catalogue_enabled());
     let (experts, n, k) = (2usize, 5usize, 256usize);
     let w = (0..experts * n * k)
         .map(|i| {
@@ -177,8 +177,8 @@ fn dkr_s52_gguf_moe_six_codecs() -> Result<()> {
                 );
             }
         }
-        println!("DKR_R124_S52_GGUF_MOE codec={codec:?} rows=4 n={n} k={k}");
+        println!("CUDA_CATALOGUE_GGUF_MOE codec={codec:?} rows=4 n={n} k={k}");
     }
-    println!("DKR_R124_S52_GGUF_MOE=PASS codecs=6");
+    println!("CUDA_CATALOGUE_GGUF_MOE=PASS codecs=6");
     Ok(())
 }

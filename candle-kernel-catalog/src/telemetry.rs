@@ -1,5 +1,5 @@
 //! Opt-in, bounded process-local counters. No GPU operation or per-event I/O.
-//! Read DKR_TELEMETRY=1 before first use; snapshot after quiescing caller threads.
+//! Read CANDLE_CUDA_KERNEL_TELEMETRY=1 before first use; snapshot after quiescing caller threads.
 //! Counters record host evidence, not GPU completion or graph replay.
 use std::{
     collections::BTreeMap,
@@ -220,8 +220,9 @@ static GLOBAL: OnceLock<Option<Recorder>> = OnceLock::new();
 fn configured() -> Option<&'static Recorder> {
     GLOBAL
         .get_or_init(|| {
-            (std::env::var_os("DKR_TELEMETRY").as_deref() == Some(std::ffi::OsStr::new("1")))
-                .then(Recorder::default)
+            (std::env::var_os("CANDLE_CUDA_KERNEL_TELEMETRY").as_deref()
+                == Some(std::ffi::OsStr::new("1")))
+            .then(Recorder::default)
         })
         .as_ref()
 }
@@ -240,7 +241,7 @@ pub struct EvidenceGuard;
 impl Drop for EvidenceGuard {
     fn drop(&mut self) {
         if let Some(s) = snapshot_json() {
-            eprintln!("DKR_RUNTIME_EVIDENCE {s}")
+            eprintln!("CANDLE_CUDA_KERNEL_EVIDENCE {s}")
         }
     }
 }

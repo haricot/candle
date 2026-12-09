@@ -1,7 +1,7 @@
 //! Versioned metadata and admission shared by Cargo embedding and runtime.
 //! The producer supplies the target, image hashes and launch recipes. Only
 //! the supported Candle kernel ABI, not a GPU architecture, lives here.
-use dkr_kernel_registry::{
+use candle_kernel_catalog::{
     native_admission::{verify_symbol_map, Inventory, NativeSymbols},
     VerifiedArtifact, NATIVE_ABI,
 };
@@ -64,7 +64,7 @@ impl Format {
 
     fn max_bytes(self) -> usize {
         match self {
-            Self::Ptx => dkr_kernel_registry::MAX_PTX_BYTES,
+            Self::Ptx => candle_kernel_catalog::MAX_PTX_BYTES,
             Self::Cubin => MAX_CUBIN,
         }
     }
@@ -260,6 +260,7 @@ fn verify_launch_map(
             ("gemm", &[64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32]),
         ],
         "moe_gguf" => {
+            // Preserve the ABI marker of existing qualified images.
             if !artifact.has_entry("candle_dkr_moe_gguf_warp_tail_v1") {
                 return Err("unsupported GGUF MoE image ABI".into());
             }

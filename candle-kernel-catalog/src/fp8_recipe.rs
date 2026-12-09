@@ -124,7 +124,7 @@ impl<'a> Fp8Recipe<&'a str> {
 mod tests {
     use super::*;
     #[test]
-    fn dkr_fp8_recipe_legacy_geometry() {
+    fn catalogue_fp8_recipe_legacy_geometry() {
         let r = FP8_FIXTURE;
         for tokens in [1, 2, 3, 4, 5, 8, 16, 127, 65535] {
             for rows in [1, 4, 5, 127, 4096] {

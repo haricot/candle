@@ -1,18 +1,19 @@
-//! Reusable CUDA-image transport for *external typed* DKR consumers.
+//! Reusable CUDA-image transport for *external typed* kernel consumers.
 //! Native Candle kernels keep their own sealed catalogue, but use the same
 //! device-scoped image policy, CUDA context and admission/fallback rules.
 //! Operation manifests, argument ABI and producer attestations belong to callers.
 
 use super::{
-    dkr_image_policy::DkrImageMode, CudaCacheStatus, CudaDevice, CudaFunc, CudaImageKeyRef, WrapErr,
+    cuda_image_policy::CudaImageMode, CudaCacheStatus, CudaDevice, CudaFunc, CudaImageKeyRef,
+    WrapErr,
 };
 use crate::Result;
-use cudarc::driver::{CudaFunction, CudaModule};
-use cudarc::nvrtc::Ptx;
-use dkr_kernel_registry::{
+use candle_kernel_catalog::{
     telemetry::{self, Event},
     VerifiedArtifact, TYPED_ABI,
 };
+use cudarc::driver::{CudaFunction, CudaModule};
+use cudarc::nvrtc::Ptx;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -30,11 +31,11 @@ fn validate_cubin(image: &[u8], expected_sha: &str, target_cc: u32) -> Result<()
         || u16::from_le_bytes([image[18], image[19]]) != 190
         || (u32::from_le_bytes([image[48], image[49], image[50], image[51]]) & 0xff) != target_cc
     {
-        crate::bail!("DKR typed CUBIN ELF architecture/header mismatch");
+        crate::bail!("typed CUDA CUBIN ELF architecture/header mismatch");
     }
     let observed = format!("{:x}", Sha256::digest(image));
     if !observed.eq_ignore_ascii_case(expected_sha) {
-        crate::bail!("DKR typed CUBIN SHA256 mismatch");
+        crate::bail!("typed CUDA CUBIN SHA256 mismatch");
     }
     Ok(())
 }
@@ -47,7 +48,7 @@ impl CudaDevice {
     /// verified PTX after CUDA module/function admission fails *before launch*.
     /// The image choice is fixed at device construction. An incomplete CUBIN
     /// manifest or corrupted image is a hard error, never a fallback trigger.
-    pub fn get_or_load_dkr_typed_image_func(
+    pub fn get_or_load_cuda_typed_image_func(
         &self,
         artifact: &VerifiedArtifact,
         entry: &str,
@@ -58,13 +59,13 @@ impl CudaDevice {
         let evidence = telemetry::handle(TYPED_ABI, "typed_image", entry, sha, target);
         if !artifact.has_entry(entry) {
             evidence.record(Event::Rejected);
-            crate::bail!("DKR typed entry absent: {entry}");
+            crate::bail!("typed CUDA entry absent: {entry}");
         }
         let (major, minor) = self.context.compute_capability().w()?;
         let device_cc = (major as u32) * 10 + minor as u32;
         if device_cc < target {
             evidence.record(Event::Rejected);
-            crate::bail!("DKR typed PTX architecture exceeds CUDA device");
+            crate::bail!("typed CUDA PTX architecture exceeds CUDA device");
         }
         let cubin_sha = if let Some((image, expected_sha)) = cubin {
             validate_cubin(image, expected_sha, target)?;
@@ -73,9 +74,9 @@ impl CudaDevice {
             None
         };
         let usable_cubin = if device_cc == target { cubin } else { None };
-        if matches!(self.dkr_image_mode, DkrImageMode::Cubin) && usable_cubin.is_none() {
+        if matches!(self.cuda_image_mode, CudaImageMode::Cubin) && usable_cubin.is_none() {
             evidence.record(Event::Rejected);
-            crate::bail!("strict DKR typed CUBIN mode requires a verified image for exact GPU SM");
+            crate::bail!("strict typed CUDA CUBIN mode requires a verified image for exact GPU SM");
         }
         // A typed image and a native image with the same PTX hash may have
         // different provenance. This namespace deliberately remains separate.
@@ -83,27 +84,27 @@ impl CudaDevice {
         let (function, status) = self.resolve_cuda_image(key, entry, || evidence.record(Event::FunctionMiss), || {
             let load_ptx = || -> Result<(Arc<CudaModule>, CudaFunction)> {
                 let (module, function) = self.load_cuda_image_entry(artifact.ptx().into(), entry)?;
-                if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                    eprintln!("CANDLE_DKR_TYPED_IMAGE_LOADED target=sm{} format=ptx ptx_sha256={}", target, sha);
+                if std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some() {
+                    eprintln!("CANDLE_CUDA_TYPED_IMAGE_LOADED target=sm{} format=ptx ptx_sha256={}", target, sha);
                 }
                 Ok((module, function))
             };
             let load_cubin = |image: &[u8]| -> Result<(Arc<CudaModule>, CudaFunction)> {
                 let (module, function) =
                     self.load_cuda_image_entry(Ptx::from_binary(image.to_vec()), entry)?;
-                if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
-                    eprintln!("CANDLE_DKR_TYPED_IMAGE_LOADED target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
+                if std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some() {
+                    eprintln!("CANDLE_CUDA_TYPED_IMAGE_LOADED target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
                         target, cubin_sha.as_deref().unwrap_or(""), sha);
                 }
                 Ok((module, function))
             };
-            self.dkr_image_mode.load_verified(
+            self.cuda_image_mode.load_verified(
                 usable_cubin.map(|(image, _)| image),
                 load_ptx,
                 load_cubin,
-                || crate::Error::Msg("strict DKR typed CUBIN mode requires a verified image for exact GPU SM".into()),
+                || crate::Error::Msg("strict typed CUDA CUBIN mode requires a verified image for exact GPU SM".into()),
                 |error| eprintln!(
-                    "CANDLE_DKR_TYPED_IMAGE_FALLBACK target=sm{} reason=module_admission_failure error={}",
+                    "CANDLE_CUDA_TYPED_IMAGE_FALLBACK target=sm{} reason=module_admission_failure error={}",
                     target, error
                 ),
             )

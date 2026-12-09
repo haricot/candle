@@ -5,10 +5,10 @@
 
 use candle_core::Device;
 
-#[cfg(not(candle_dkr_sealed))]
+#[cfg(not(candle_cuda_catalogue_embedded))]
 #[test]
 #[ignore = "requires a build without embedded catalogue and no filesystem provider"]
-fn dkr_catalog_missing_provider_is_error() {
+fn catalogue_missing_provider_is_error() {
     match Device::new_cuda(0) {
         Ok(_) => panic!("decoupled catalogue mode must not create a static-only device"),
         Err(e) => assert!(
@@ -21,15 +21,18 @@ fn dkr_catalog_missing_provider_is_error() {
 
 #[test]
 #[ignore = "requires selected verified native catalogue"]
-fn dkr_catalog_selected_provider() -> candle_core::Result<()> {
+fn catalogue_selected_provider() -> candle_core::Result<()> {
     let gpu = Device::new_cuda(0)?;
     let dev = gpu.as_cuda_device()?;
-    assert!(dev.dkr_moe_enabled(), "native catalogue not selected");
+    assert!(
+        dev.cuda_kernel_catalogue_enabled(),
+        "native catalogue not selected"
+    );
     Ok(())
 }
 
 #[test]
-fn dkr_catalog_builtin_ptx_omitted() {
+fn catalogue_builtin_ptx_omitted() {
     use candle_core::cuda_backend::kernels;
     assert!(
         !kernels::BUILTIN_PTX_ENABLED,
@@ -59,32 +62,30 @@ fn dkr_catalog_builtin_ptx_omitted() {
             "static PTX remains at index {index}"
         );
     }
-    println!("DKR_R124_S42_BUILTIN_PTX=0");
 }
 
 #[test]
-fn dkr_catalog_static_ffi_omitted() {
+fn catalogue_static_ffi_omitted() {
     use candle_core::cuda_backend::kernels;
     assert!(
         !kernels::STATIC_FFI_ENABLED,
         "static FFI producer unexpectedly enabled"
     );
     assert!(!kernels::BUILTIN_PTX_ENABLED);
-    println!("DKR_R124_S43_STATIC_FFI=0");
 }
 
 #[test]
 #[ignore = "requires a selected native catalogue"]
-fn dkr_catalog_device_sample() -> candle_core::Result<()> {
-    #[cfg(candle_dkr_sealed)]
+fn catalogue_device_sample() -> candle_core::Result<()> {
+    #[cfg(candle_cuda_catalogue_embedded)]
     assert!(std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_DIR").is_none());
     let started = std::time::Instant::now();
     let gpu = Device::new_cuda(0)?;
     println!(
-        "DKR_R124_S44_DEVICE_INIT_US={}",
+        "CUDA_CATALOGUE_DEVICE_INIT_US={}",
         started.elapsed().as_micros()
     );
-    assert!(gpu.as_cuda_device()?.dkr_moe_enabled());
+    assert!(gpu.as_cuda_device()?.cuda_kernel_catalogue_enabled());
     let started = std::time::Instant::now();
     let x = candle_core::Tensor::from_vec(vec![1f32, 2., 3., 4.], (2, 2), &gpu)?;
     assert_eq!(
@@ -92,34 +93,16 @@ fn dkr_catalog_device_sample() -> candle_core::Result<()> {
         vec![3., 5., 7., 9.]
     );
     println!(
-        "DKR_R124_S44_FIRST_OPERATION_US={}",
+        "CUDA_CATALOGUE_FIRST_OPERATION_US={}",
         started.elapsed().as_micros()
     );
     Ok(())
 }
 
-#[cfg(candle_dkr_sealed)]
-#[test]
-#[ignore = "run in a process with MISTRALRS_DKR_ARTIFACT_SOURCE=filesystem"]
-fn dkr_embedded_rejects_filesystem() {
-    assert_eq!(
-        std::env::var("MISTRALRS_DKR_ARTIFACT_SOURCE").unwrap(),
-        "filesystem"
-    );
-    match Device::new_cuda(0) {
-        Ok(_) => panic!("filesystem override admitted"),
-        Err(e) => assert!(
-            e.to_string()
-                .contains("sealed CUDA catalogue requires embedded artifact source"),
-            "{e}"
-        ),
-    }
-}
-
-#[cfg(candle_dkr_sealed)]
+#[cfg(candle_cuda_catalogue_embedded)]
 #[test]
 #[ignore = "run in a process with CANDLE_CUDA_KERNEL_CATALOG_DIR set"]
-fn dkr_embedded_rejects_directory_override() {
+fn embedded_rejects_directory_override() {
     assert!(std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_DIR").is_some());
     match Device::new_cuda(0) {
         Ok(_) => panic!("runtime directory override admitted"),

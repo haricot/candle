@@ -7,9 +7,9 @@ pub(super) enum CudaImageKey {
     // Custom names never alias a verified artifact or built-in module.
     Custom(String),
     #[cfg(feature = "cuda-kernel-catalog")]
-    Native(dkr_kernel_registry::ArtifactKey, Option<String>),
+    Native(candle_kernel_catalog::ArtifactKey, Option<String>),
     #[cfg(feature = "cuda-kernel-catalog")]
-    Typed(dkr_kernel_registry::ArtifactKey, Option<String>),
+    Typed(candle_kernel_catalog::ArtifactKey, Option<String>),
 }
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
@@ -17,9 +17,9 @@ pub(super) enum CudaImageKeyRef<'a> {
     Builtin(&'a usize),
     Custom(&'a str),
     #[cfg(feature = "cuda-kernel-catalog")]
-    Native(&'a dkr_kernel_registry::ArtifactKey, Option<&'a str>),
+    Native(&'a candle_kernel_catalog::ArtifactKey, Option<&'a str>),
     #[cfg(feature = "cuda-kernel-catalog")]
-    Typed(&'a dkr_kernel_registry::ArtifactKey, Option<&'a str>),
+    Typed(&'a candle_kernel_catalog::ArtifactKey, Option<&'a str>),
 }
 
 // Borrowed lookups avoid allocating/cloning the hash on a hot cache hit.
@@ -80,7 +80,7 @@ impl CudaImageKeyRef<'_> {
 #[cfg(all(test, feature = "cuda-kernel-catalog"))]
 #[test]
 fn cuda_image_cache_keeps_format_domain_and_target_separate() {
-    use dkr_kernel_registry::VerifiedArtifact;
+    use candle_kernel_catalog::VerifiedArtifact;
     use std::collections::HashMap;
     let key = |cc| {
         VerifiedArtifact::from_build_verified(

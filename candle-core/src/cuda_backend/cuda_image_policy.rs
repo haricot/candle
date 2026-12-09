@@ -4,7 +4,7 @@
 //! One policy is read at CUDA-device construction. It must not be changed in
 //! the middle of an inference or while a module/function cache is populated.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum DkrImageMode {
+pub(super) enum CudaImageMode {
     /// Verified CUBIN first; PTX only after a CUDA module/function load error.
     Auto,
     /// Verified CUBIN; never fall back to PTX on driver/entrypoint errors.
@@ -13,13 +13,13 @@ pub(super) enum DkrImageMode {
     Ptx,
 }
 
-impl DkrImageMode {
+impl CudaImageMode {
     pub(super) fn parse(value: Option<&str>) -> std::result::Result<Self, &'static str> {
         match value {
             None | Some("auto") => Ok(Self::Auto),
             Some("cubin") => Ok(Self::Cubin),
             Some("ptx") => Ok(Self::Ptx),
-            _ => Err("CANDLE_DKR_IMAGE_MODE must be auto, cubin or ptx"),
+            _ => Err("CANDLE_CUDA_KERNEL_IMAGE_MODE must be auto, cubin or ptx"),
         }
     }
 
@@ -56,12 +56,19 @@ impl DkrImageMode {
     }
 
     pub(super) fn from_environment() -> crate::Result<Self> {
-        let setting = std::env::var_os("CANDLE_DKR_IMAGE_MODE");
+        // A stale strict-CUBIN setting must not silently become Auto.
+        if std::env::var_os("CANDLE_DKR_IMAGE_MODE").is_some() {
+            crate::bail!(
+                "CANDLE_DKR_IMAGE_MODE has been replaced by CANDLE_CUDA_KERNEL_IMAGE_MODE"
+            );
+        }
+        let setting = std::env::var_os("CANDLE_CUDA_KERNEL_IMAGE_MODE");
         let parsed = setting
             .as_deref()
             .map(|s| {
-                s.to_str()
-                    .ok_or_else(|| crate::Error::Msg("CANDLE_DKR_IMAGE_MODE must be UTF-8".into()))
+                s.to_str().ok_or_else(|| {
+                    crate::Error::Msg("CANDLE_CUDA_KERNEL_IMAGE_MODE must be UTF-8".into())
+                })
             })
             .transpose()?;
         Self::parse(parsed).map_err(|message| crate::Error::Msg(message.into()))
@@ -70,7 +77,7 @@ impl DkrImageMode {
 
 #[cfg(test)]
 mod tests {
-    use super::DkrImageMode as Mode;
+    use super::CudaImageMode as Mode;
 
     #[test]
     fn only_auto_retries_after_cubin_admission_error() {
@@ -158,6 +165,5 @@ mod tests {
         assert_eq!(Mode::Auto.as_str(), "auto");
         assert_eq!(Mode::Cubin.as_str(), "cubin");
         assert_eq!(Mode::Ptx.as_str(), "ptx");
-        println!("DKR_R125_P1_POLICY=PASS auto=cubin rollback=ptx invalid=reject");
     }
 }

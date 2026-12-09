@@ -60,10 +60,10 @@ impl Module {
     }
 
     /// Compatibility accessor for callers using the static CUDA build.
-    /// Catalogue consumers should resolve the module identifier via DKR.
+    /// Catalogue consumers should resolve the module identifier via the CUDA catalogue.
     pub fn ptx(&self) -> &'static str {
         self.static_ptx()
-            .expect("built-in PTX omitted in DKR catalogue mode")
+            .expect("built-in PTX omitted in CUDA catalogue mode")
     }
 }
 
@@ -145,7 +145,7 @@ pub const BUILTIN_PTX_ENABLED: bool = cfg!(candle_builtin_ptx);
 mod tests {
     use super::*;
     #[test]
-    fn dkr_builtin_ptx_inventory() {
+    fn builtin_ptx_inventory() {
         let modules = [
             AFFINE, BINARY, CAST, CONV, FILL, INDEXING, QUANTIZED, REDUCE, SORT, TERNARY, UNARY,
         ];
@@ -253,8 +253,8 @@ mod tests {
 pub use candle_kernel_catalog as catalog;
 
 /// Static CUDA host launchers are not linked in native catalogue mode.
-pub const STATIC_FFI_ENABLED: bool = cfg!(candle_static_ffi);
-#[cfg(candle_static_ffi)]
+pub const STATIC_FFI_ENABLED: bool = cfg!(candle_builtin_ptx);
+#[cfg(candle_builtin_ptx)]
 pub mod ffi;
-#[cfg(candle_static_ffi)]
+#[cfg(candle_builtin_ptx)]
 pub mod moe_selection;

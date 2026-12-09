@@ -1,4 +1,4 @@
-#[path = "../src/cuda_backend/dkr_native_catalog.rs"]
+#[path = "../src/cuda_backend/catalogue_manifest.rs"]
 #[allow(dead_code)] // Same metadata module also serves the runtime reader.
 mod native;
 use native::{Catalogue, Directory, Format, INDEX};
@@ -8,7 +8,7 @@ pub(super) fn embed(root: Option<PathBuf>) -> Result<(), Box<dyn std::error::Err
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo output directory")?);
     for file in [
         "build/catalog.rs",
-        "src/cuda_backend/dkr_native_catalog.rs",
+        "src/cuda_backend/catalogue_manifest.rs",
         "src/cuda_backend/catalogue_recipes.rs",
     ] {
         println!("cargo:rerun-if-changed={file}");
@@ -50,7 +50,7 @@ pub(super) fn embed(root: Option<PathBuf>) -> Result<(), Box<dyn std::error::Err
         }
         // Consumers of this cfg only distinguish sealed filesystem access
         // and associated test entry points; policy is in the manifest.
-        println!("cargo:rustc-cfg=candle_dkr_sealed");
+        println!("cargo:rustc-cfg=candle_cuda_catalogue_embedded");
         println!(
             "cargo:warning=CANDLE_CUDA_CATALOG_EMBEDDED=1 packages={}",
             verified.images.len()

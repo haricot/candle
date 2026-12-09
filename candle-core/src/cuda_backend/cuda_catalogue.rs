@@ -1,14 +1,14 @@
 //! Admitted architecture-neutral CUDA catalogue for the current context.
-use super::{dkr_image_policy::DkrImageMode, WrapErr};
+use super::{cuda_image_policy::CudaImageMode, WrapErr};
 use crate::Result;
+use candle_kernel_catalog::{ArtifactKey, VerifiedArtifact};
 use candle_kernels as kernels;
 use cudarc::driver::CudaContext;
-use dkr_kernel_registry::{ArtifactKey, VerifiedArtifact};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-#[path = "dkr_native_catalog.rs"]
+#[path = "catalogue_manifest.rs"]
 mod native_catalog;
 use native_catalog::{Catalogue, Directory, ImagePolicy};
 
@@ -50,13 +50,10 @@ impl ExternalModules {
             crate::bail!("CANDLE_DKR_S31_DIR is no longer supported; convert the bundle and use {CATALOG_DIR}");
         }
         let root = std::env::var_os(CATALOG_DIR);
-        let trace = std::env::var_os("CANDLE_DKR_TRACE").is_some();
+        let trace = std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some();
         let (source, catalogue) = if let Some(index) = embedded::INDEX {
             if root.is_some() {
                 crate::bail!("sealed CUDA catalogue forbids {CATALOG_DIR} runtime override");
-            }
-            if std::env::var_os("MISTRALRS_DKR_ARTIFACT_SOURCE").is_some_and(|s| s != "embedded") {
-                crate::bail!("sealed CUDA catalogue requires embedded artifact source");
             }
             // Embedded bytes are immutable. Parse and hash once per process,
             // not once for every context that selects the same catalogue.
@@ -79,10 +76,6 @@ impl ExternalModules {
                 .map_err(|e| crate::Error::Msg(e.clone()))?;
             ("embedded", Arc::clone(catalogue))
         } else {
-            if std::env::var_os("MISTRALRS_DKR_ARTIFACT_SOURCE").is_some_and(|s| s != "filesystem")
-            {
-                crate::bail!("CUDA catalogue was not embedded; only filesystem mode is available");
-            }
             let root = root.ok_or_else(|| {
                 crate::Error::Msg(format!(
                 "cuda-kernel-catalog requires {CATALOG_DIR} or CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR"
@@ -116,11 +109,11 @@ impl ExternalModules {
         }
         if trace {
             eprintln!(
-                "CANDLE_DKR_NATIVE_CATALOG source={source} manifests={}",
+                "CANDLE_CUDA_KERNEL_CATALOG source={source} manifests={}",
                 catalogue.images.len()
             );
             eprintln!(
-                "CANDLE_DKR_CATALOG_ADMISSION source={source} elapsed_us={}",
+                "CANDLE_CUDA_CATALOG_ADMISSION source={source} elapsed_us={}",
                 started.elapsed().as_micros()
             );
         }
@@ -139,10 +132,10 @@ impl ExternalModules {
         Some((family, &cubin.sha256, &cubin.bytes))
     }
 
-    pub(super) fn image_mode(&self, requested: DkrImageMode) -> DkrImageMode {
+    pub(super) fn image_mode(&self, requested: CudaImageMode) -> CudaImageMode {
         match self.catalogue.policy {
-            ImagePolicy::Ptx => DkrImageMode::Ptx,
-            ImagePolicy::CubinOnly => DkrImageMode::Cubin,
+            ImagePolicy::Ptx => CudaImageMode::Ptx,
+            ImagePolicy::CubinOnly => CudaImageMode::Cubin,
             ImagePolicy::CubinPreferred => requested,
         }
     }
@@ -243,7 +236,7 @@ impl ExternalModules {
     pub(super) fn record_mmq_loaded(&self, family: &str) {
         if self.trace {
             eprintln!(
-                "CANDLE_DKR_MODULE_LOADED family={family} target=sm{} source=external",
+                "CANDLE_CUDA_MODULE_LOADED family={family} target=sm{} source=external",
                 self.device_cc
             );
         }
@@ -256,7 +249,7 @@ impl ExternalModules {
     pub(super) fn record_mmvq_loaded(&self) {
         if self.trace {
             eprintln!(
-                "CANDLE_DKR_MODULE_LOADED family=mmvq_gguf target=sm{} source=external",
+                "CANDLE_CUDA_MODULE_LOADED family=mmvq_gguf target=sm{} source=external",
                 self.device_cc
             );
         }
@@ -266,7 +259,7 @@ impl ExternalModules {
         if self.trace {
             if let Some(name) = family(index) {
                 eprintln!(
-                    "CANDLE_DKR_MODULE_LOADED family={name} target=sm{} source=external",
+                    "CANDLE_CUDA_MODULE_LOADED family={name} target=sm{} source=external",
                     self.device_cc
                 );
             }

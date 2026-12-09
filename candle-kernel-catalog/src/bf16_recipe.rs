@@ -47,7 +47,7 @@ impl<'a> Bf16Recipe<&'a str> {
 mod tests {
     use super::*;
     #[test]
-    fn dkr_bf16_s31_recipe_preserves_widening_and_cast_abi() {
+    fn catalogue_bf16_recipe_preserves_widening_and_cast_abi() {
         assert_eq!(BF16_FIXTURE.matmul, Bf16MatmulRoute::WidenF32);
         assert_eq!(BF16_FIXTURE.route_id(), "cublas-sgemm-f32-round-bf16");
         assert_eq!(

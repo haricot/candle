@@ -245,7 +245,7 @@ impl<'a> MxFp4Recipe<'a> {
 mod tests {
     use super::*;
     #[test]
-    fn dkr_fp4_recipe_legacy_geometry() {
+    fn catalogue_fp4_recipe_legacy_geometry() {
         let r = FP4_FIXTURE;
         for cc in [60, 61, 75, 80] {
             for n in [1, 511, 512, 513, 4096] {

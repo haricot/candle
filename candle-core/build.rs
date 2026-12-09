@@ -6,7 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     const EMBED: &str = "CANDLE_CUDA_KERNEL_CATALOG_EMBED_DIR";
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed={EMBED}");
-    println!("cargo:rustc-check-cfg=cfg(candle_dkr_sealed)");
+    println!("cargo:rustc-check-cfg=cfg(candle_cuda_catalogue_embedded)");
     // Refuse to silently ignore a legacy path and produce a different build.
     for old in [
         "DKR_EMBED_NATIVE_DIR",

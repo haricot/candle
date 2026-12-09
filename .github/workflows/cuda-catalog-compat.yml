@@ -10,7 +10,6 @@ on:
       - 'candle-kernels/**'
       - 'candle-nn/**'
       - 'candle-kernel-catalog/**'
-      - 'dkr-kernel-registry/**'
       - 'tools/ci/check-cuda-catalog.sh'
       - '.github/workflows/cuda-catalog-compat.yml'
   workflow_dispatch:
@@ -31,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - run: cargo check -p candle-nn --no-default-features
-      - run: cargo test -p dkr-kernel-registry
+      - run: cargo test -p candle-kernel-catalog
       - run: cargo test -p candle-core --test cuda_catalogue_manifest
 
   compile:
@@ -45,7 +44,17 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - run: apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl pkg-config
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update &&
+                apt-get -o Acquire::Retries=2 install -y --no-install-recommends build-essential ca-certificates curl pkg-config; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 15))"; fi
+          done
+          exit 1
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - name: Fetch pinned host-only catalogue fixture
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -73,7 +82,17 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - run: apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl pkg-config
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update &&
+                apt-get -o Acquire::Retries=2 install -y --no-install-recommends build-essential ca-certificates curl pkg-config; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 15))"; fi
+          done
+          exit 1
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - run: cargo check -p candle-nn --tests --features cuda
       - name: Check generated PTX ABI

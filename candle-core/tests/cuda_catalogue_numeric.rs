@@ -1,5 +1,5 @@
-//! R1.24 S5.2: native-only SM61 numeric qualification.
-#![cfg(candle_dkr_sealed)]
+//! Numerical checks of an embedded CUDA catalogue on a supported device.
+#![cfg(candle_cuda_catalogue_embedded)]
 use candle_core::{
     quantized::{self, GgmlDType},
     DType, Device, Module, Result, Tensor,
@@ -36,7 +36,7 @@ fn compare(label: &str, lhs: &Tensor, rhs: &Tensor, atol: f32, rtol: f32) -> Res
 fn native() -> Result<Device> {
     let gpu = Device::new_cuda(0)?;
     assert!(
-        gpu.as_cuda_device()?.dkr_moe_enabled(),
+        gpu.as_cuda_device()?.cuda_kernel_catalogue_enabled(),
         "native catalogue is required"
     );
     Ok(gpu)
@@ -44,7 +44,7 @@ fn native() -> Result<Device> {
 
 #[test]
 #[ignore = "SM61 headless archive only; checks native module provenance externally"]
-fn dkr_s52_ten_codecs_mmvq_mmq() -> Result<()> {
+fn catalogue_ten_codecs_mmvq_mmq() -> Result<()> {
     let gpu = native()?;
     let (n, k) = (65usize, 256usize); // row tail plus K-quant block
     let weight = (0..n * k)
@@ -78,18 +78,18 @@ fn dkr_s52_ten_codecs_mmvq_mmq() -> Result<()> {
                     0.55,
                     0.03,
                 )?;
-                println!("DKR_R124_S52_QUANT_CASE codec={codec:?} dtype={dtype:?} batch={batch} route={}",
+                println!("CUDA_CATALOGUE_QUANT_CASE codec={codec:?} dtype={dtype:?} batch={batch} route={}",
                          if batch<=8 {"MMVQ"} else {"MMQ"});
             }
         }
     }
-    println!("DKR_R124_S52_QUANT=PASS cases=120");
+    println!("CUDA_CATALOGUE_QUANT=PASS cases=120");
     Ok(())
 }
 
 #[test]
 #[ignore = "SM61 headless archive only; compare CPU and native GPU across tensor families"]
-fn dkr_s52_core_families_cpu_parity() -> Result<()> {
+fn catalogue_core_families_cpu_parity() -> Result<()> {
     let gpu = native()?;
     let cpu = Device::Cpu;
     let a = (0..32usize)
@@ -161,6 +161,6 @@ fn dkr_s52_core_families_cpu_parity() -> Result<()> {
         1e-5,
         1e-5,
     )?;
-    println!("DKR_R124_S52_CORE=PASS families=affine,binary,unary,cast,fill,reduce,indexing,ternary,sort,conv");
+    println!("CUDA_CATALOGUE_CORE=PASS families=affine,binary,unary,cast,fill,reduce,indexing,ternary,sort,conv");
     Ok(())
 }

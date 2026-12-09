@@ -28,8 +28,12 @@ authenticating the producer.
 - `cubin-only`: verified CUBIN is mandatory, including at module load.
 - `cubin-preferred`: both verified representations are required. The
   default is CUBIN, with retry of verified PTX only on a module or entrypoint
-  admission error before launch. `CANDLE_DKR_IMAGE_MODE=cubin` forbids retry;
-  `CANDLE_DKR_IMAGE_MODE=ptx` requests the verified PTX explicitly.
+  admission error before launch. `CANDLE_CUDA_KERNEL_IMAGE_MODE=cubin` forbids retry;
+  `CANDLE_CUDA_KERNEL_IMAGE_MODE=ptx` requests the verified PTX explicitly.
+  If a launch script still sets `CANDLE_DKR_IMAGE_MODE`, replace it rather
+  than unsetting it silently: Candle rejects that variable to preserve strict
+  CUBIN deployments. Use `CANDLE_CUDA_KERNEL_CATALOG_TRACE=1` for admission
+  diagnostics and `CANDLE_CUDA_KERNEL_TELEMETRY=1` for kernel counters.
 
 ### Migrating a V1 deployment
 
@@ -51,7 +55,7 @@ fixture to the catalogue path. Its PTX bodies are empty; it is not deployable.
 The workflow checks that missing, old, unknown or malformed metadata and
 changed image bytes are rejected. No hardware qualification is implied.
 
-### U2 WMMA dispatch and upstream qualification
+### WMMA dispatch and qualification
 
 On this development branch, ordinary CUDA uses driver-loaded PTX for dense
 WMMA prefill and decode and for GGUF WMMA prefill. There is no runtime pilot
@@ -79,7 +83,7 @@ cargo test --release -p candle-nn --features cuda --lib wmma_gguf_ -- --ignored 
 
 Compile and PTX ABI checks on SM70/SM80 in CI do not execute CUDA kernels.
 
-### Consolidated loading and feature entry point
+### CUDA loading and caching
 
 Traditional built-in PTX and admitted native/typed PTX or CUBIN use the same
 driver-loading and per-context module/entry cache. Its keys keep built-in,
@@ -91,9 +95,15 @@ device; use a different name for different PTX. The
 `cuda-kernel-catalog` feature also exposes the typed transport. Transformers
 and PyO3 forward the same feature.
 
-The Rust package `candle-kernel-catalog` describes typed launch recipes
+The Rust package `candle-kernel-catalog` contains the image registry and typed launch recipes
 shared by the build verifier and runtime. It does not contain a CUDA
 architecture profile. The CPU build does not use this verifier.
+
+The SM61 archive-specific timings, PTX/CUBIN captures, and full GLM
+checkpoint experiment are kept at the
+[qualification checkpoint](https://github.com/haricot/candle/tree/17ea218da30d1df019a1d21557f35e7d215d34b6)
+rather than carried by the consumer branch. Catalogue launch and integrity
+tests remain in Candle.
 
 ### GGUF WMMA prefill coverage
 

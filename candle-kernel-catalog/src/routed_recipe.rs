@@ -244,7 +244,7 @@ impl RoutedRecipe {
 mod tests {
     use super::*;
     #[test]
-    fn dkr_routed_recipe_legacy_geometry() {
+    fn catalogue_routed_recipe_legacy_geometry() {
         let r = ROUTED_FIXTURE;
         for codec in [
             "q4_0", "q4_1", "q5_0", "q5_1", "q8_0", "q2_k", "q3_k", "q4_k", "q5_k", "q6_k",

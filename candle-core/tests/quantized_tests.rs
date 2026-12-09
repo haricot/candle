@@ -1796,7 +1796,7 @@ fn bench_qmatmul_prefill_cpu() -> Result<()> {
 
 #[cfg(feature = "cuda-kernel-catalog")]
 #[test]
-fn dkr_routed_mmvq_cuda_batch_and_dtype() -> Result<()> {
+fn catalogue_routed_mmvq_cuda_batch_and_dtype() -> Result<()> {
     let gpu = Device::new_cuda(0)?;
     let (n, k) = (64usize, 256usize);
     let weights = Tensor::from_vec(vec![0.5f32; n * k], (n, k), &gpu)?;
@@ -1821,11 +1821,11 @@ fn dkr_routed_mmvq_cuda_batch_and_dtype() -> Result<()> {
 
 #[cfg(feature = "cuda-kernel-catalog")]
 #[test]
-#[ignore = "requires a selected native DKR catalogue"]
-fn dkr_catalog_mmq_cuda_batch_and_dtype() -> Result<()> {
+#[ignore = "requires a selected native CUDA catalogue"]
+fn cuda_catalogue_mmq_cuda_batch_and_dtype() -> Result<()> {
     let gpu = Device::new_cuda(0)?;
     assert!(
-        gpu.as_cuda_device()?.dkr_moe_enabled(),
+        gpu.as_cuda_device()?.cuda_kernel_catalogue_enabled(),
         "select native catalogue for MMQ qualification"
     );
     let (n, k) = (64usize, 256usize);

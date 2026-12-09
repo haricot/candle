@@ -6,7 +6,7 @@ use candle_kernel_catalog::{
     fp8_recipe::Fp8Recipe,
     routed_recipe::{RoutedRecipe, GGUF_MOE_ABI, GGUF_MOE_CODECS, MMVQ_CODECS},
 };
-use dkr_kernel_registry::{
+use candle_kernel_catalog::{
     mmq_recipe::{MmqCodec, MmqRecipe, MmqTile},
     VerifiedArtifact,
 };

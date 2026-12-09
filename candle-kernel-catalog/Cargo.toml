@@ -5,3 +5,6 @@ edition.workspace = true
 description = "Host-side kernel ABI and launch recipes for Candle CUDA catalogues"
 repository.workspace = true
 license.workspace = true
+
+[dependencies]
+sha2 = "0.10"

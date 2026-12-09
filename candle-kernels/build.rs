@@ -15,7 +15,6 @@ fn main() -> Result<()> {
     println!("cargo::rerun-if-env-changed={CATALOG_FEATURE}");
     println!("cargo::rustc-check-cfg=cfg(candle_builtin_ptx)");
     let compile_ptx = env::var_os(CATALOG_FEATURE).is_none();
-    println!("cargo:rustc-check-cfg=cfg(candle_static_ffi)");
     println!("cargo:rustc-check-cfg=cfg(candle_moe_wmma)");
     // The native consumer needs module identities only, not a CUDA
     // architecture probe, NVCC, a static archive or a cudart link directive.
@@ -23,13 +22,12 @@ fn main() -> Result<()> {
         if env::var_os(CUTILE_FEATURE).is_some() {
             panic!("this CUDA catalogue does not provide the cuTile MoE alignment module");
         }
-        println!("cargo:warning=CANDLE_DKR_BUILTIN_PTX=disabled; compiled_ptx_modules=0");
-        println!("cargo:warning=CANDLE_DKR_STATIC_FFI=disabled; compiled_static_units=0");
-        println!("cargo:warning=CANDLE_DKR_CUDA_BUILD=skipped");
+        println!("cargo:warning=CANDLE_CUDA_BUILTIN_PTX=disabled; compiled_ptx_modules=0");
+        println!("cargo:warning=CANDLE_CUDA_STATIC_FFI=disabled; compiled_static_units=0");
+        println!("cargo:warning=CANDLE_CUDA_KERNEL_BUILD=skipped");
         return Ok(());
     }
-    println!("cargo:rustc-cfg=candle_static_ffi");
-    println!("cargo:warning=CANDLE_DKR_STATIC_FFI=enabled");
+    println!("cargo:warning=CANDLE_CUDA_STATIC_FFI=enabled");
 
     let compute_cap = detect_compute_cap().map(|arch| arch.base()).unwrap_or(80);
     println!("cargo:rustc-env=CANDLE_CUDA_COMPUTE_CAP={compute_cap}");
@@ -38,7 +36,7 @@ fn main() -> Result<()> {
     }
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rustc-cfg=candle_builtin_ptx");
-    println!("cargo:warning=CANDLE_DKR_BUILTIN_PTX=enabled");
+    println!("cargo:warning=CANDLE_CUDA_BUILTIN_PTX=enabled");
     let ptx_path = out_dir.join("ptx.rs");
     let ptx_builder = KernelBuilder::new()
         .compute_cap(compute_cap)

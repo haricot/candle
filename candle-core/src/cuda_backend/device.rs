@@ -16,11 +16,11 @@ use super::{CudaError, CudaStorage, CudaStorageSlice, WrapErr};
 #[path = "cuda_catalogue.rs"]
 mod cuda_catalogue;
 #[cfg(feature = "cuda-kernel-catalog")]
-#[path = "dkr_image_policy.rs"]
-mod dkr_image_policy;
+#[path = "cuda_image_policy.rs"]
+mod cuda_image_policy;
 #[cfg(feature = "cuda-kernel-catalog")]
-#[path = "dkr_typed_image.rs"]
-mod dkr_typed_image;
+#[path = "cuda_typed_image.rs"]
+mod cuda_typed_image;
 
 /// Unique identifier for cuda devices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,7 +87,7 @@ pub struct CudaDevice {
     #[cfg(feature = "cuda-kernel-catalog")]
     cuda_catalogue: Arc<cuda_catalogue::ExternalModules>,
     #[cfg(feature = "cuda-kernel-catalog")]
-    dkr_image_mode: dkr_image_policy::DkrImageMode,
+    cuda_image_mode: cuda_image_policy::CudaImageMode,
     stream: Arc<cudarc::driver::CudaStream>,
     pub(crate) blas: Arc<cudarc::cublas::CudaBlas>,
     curand: Arc<Mutex<CudaRng>>,
@@ -280,7 +280,7 @@ pub struct CudaFunc {
     func: CudaFunction,
     stream: Arc<cudarc::driver::CudaStream>,
     #[cfg(feature = "cuda-kernel-catalog")]
-    evidence: dkr_kernel_registry::telemetry::Handle,
+    evidence: candle_kernel_catalog::telemetry::Handle,
 }
 
 impl std::ops::Deref for CudaFunc {
@@ -304,16 +304,16 @@ impl CudaFunc {
     pub fn record_submission(&self) {
         #[cfg(feature = "cuda-kernel-catalog")]
         self.evidence
-            .record(dkr_kernel_registry::telemetry::Event::Submitted);
+            .record(candle_kernel_catalog::telemetry::Event::Submitted);
     }
     #[cfg(feature = "cuda-kernel-catalog")]
     fn native_evidence(
         mut self,
         operation: &str,
         name: &str,
-        artifact: &dkr_kernel_registry::VerifiedArtifact,
+        artifact: &candle_kernel_catalog::VerifiedArtifact,
     ) -> Self {
-        use dkr_kernel_registry::{
+        use candle_kernel_catalog::{
             telemetry::{self, Event},
             NATIVE_ABI,
         };
@@ -449,12 +449,12 @@ impl CudaDevice {
     /// Shared content-addressed module/function cache. Both ABI adapters validate
     /// semantic arguments before using this transport. Context ownership remains here.
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub fn get_or_load_dkr_func(
+    pub fn get_or_load_catalogue_function(
         &self,
-        artifact: &dkr_kernel_registry::VerifiedArtifact,
+        artifact: &candle_kernel_catalog::VerifiedArtifact,
         name: &str,
     ) -> Result<(CudaFunc, bool)> {
-        use dkr_kernel_registry::telemetry::{self, Event};
+        use candle_kernel_catalog::telemetry::{self, Event};
         let ev = telemetry::handle(
             "transport",
             "verified_module",
@@ -464,7 +464,7 @@ impl CudaDevice {
         );
         if !artifact.has_entry(name) {
             ev.record(Event::Rejected);
-            crate::bail!("DKR entry absent: {name}");
+            crate::bail!("CUDA catalogue entry absent: {name}");
         }
         let cubin = self.cuda_catalogue.cubin_for(artifact);
         let cubin_sha = cubin.map(|(_, sha, _)| sha);
@@ -473,15 +473,15 @@ impl CudaDevice {
             let (major, minor) = self.context.compute_capability().w()?;
             if (major as u32) * 10 + (minor as u32) < artifact.key().target_cc() {
                 ev.record(Event::Rejected);
-                crate::bail!("DKR artifact architecture exceeds device");
+                crate::bail!("CUDA catalogue artifact architecture exceeds device");
             }
-            let mode = self.cuda_catalogue.image_mode(self.dkr_image_mode);
+            let mode = self.cuda_catalogue.image_mode(self.cuda_image_mode);
             let family = cubin.map_or("", |(family, _, _)| family);
             let load_ptx = || {
                 let (module, func) = self.load_cuda_image_entry(artifact.ptx().into(), name)?;
-                if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+                if std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some() {
                     eprintln!(
-                        "CANDLE_DKR_IMAGE_LOADED family={family} target=sm{} format=ptx ptx_sha256={}",
+                        "CANDLE_CUDA_IMAGE_LOADED family={family} target=sm{} format=ptx ptx_sha256={}",
                         artifact.key().target_cc(), artifact.key().sha256()
                     );
                 }
@@ -491,9 +491,9 @@ impl CudaDevice {
                 let (module, func) = self.load_cuda_image_entry(
                     cudarc::nvrtc::Ptx::from_binary(bytes.to_vec()), name,
                 )?;
-                if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+                if std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some() {
                     eprintln!(
-                        "CANDLE_DKR_IMAGE_LOADED family={family} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
+                        "CANDLE_CUDA_IMAGE_LOADED family={family} target=sm{} format=cubin cubin_sha256={} ptx_sha256={}",
                         artifact.key().target_cc(), cubin_sha.unwrap_or_default(), artifact.key().sha256()
                     );
                 }
@@ -505,7 +505,7 @@ impl CudaDevice {
                 load_cubin,
                 || crate::Error::Msg("catalogue CUBIN missing: refusing PTX fallback".into()),
                 |err| eprintln!(
-                    "DKR_R125_P1_FALLBACK family={family} cubin_error={err} selected=ptx reason=module_admission_failure"
+                    "CANDLE_CUDA_CATALOG_IMAGE_FALLBACK family={family} cubin_error={err} selected=ptx reason=module_admission_failure"
                 ),
             )?;
             Ok((module, func))
@@ -530,10 +530,10 @@ impl CudaDevice {
             })?;
             let artifact = packages.ptx(mdl.index()).ok_or_else(|| {
                 crate::Error::Msg(format!(
-                    "native DKR catalogue missing required family {family}"
+                    "native CUDA catalogue missing required family {family}"
                 ))
             })?;
-            let (func, first) = self.get_or_load_dkr_func(artifact, fn_name)?;
+            let (func, first) = self.get_or_load_catalogue_function(artifact, fn_name)?;
             if first {
                 packages.record_loaded(mdl.index());
             }
@@ -558,12 +558,12 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn dkr_mmvq_max_batch(&self) -> usize {
+    pub(crate) fn catalogue_mmvq_max_batch(&self) -> usize {
         self.cuda_catalogue.routed_recipe().max_batch
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn dkr_mmvq_workspace(
+    pub(crate) fn catalogue_mmvq_workspace(
         &self,
         k: usize,
         n: usize,
@@ -576,7 +576,7 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn dkr_mmvq_plan(
+    pub(crate) fn catalogue_mmvq_plan(
         &self,
         codec: &str,
         tag: &str,
@@ -595,8 +595,8 @@ impl CudaDevice {
             .routed_recipe()
             .mmvq(codec, tag, k, padded, n, batch)
             .map_err(|e| crate::Error::Msg(e.into()))?;
-        let quant = self.dkr_mmvq_func(&p.quant)?;
-        let matrix = self.dkr_mmvq_func(&p.matrix)?;
+        let quant = self.catalogue_mmvq_func(&p.quant)?;
+        let matrix = self.catalogue_mmvq_func(&p.matrix)?;
         Ok((
             quant,
             matrix,
@@ -616,7 +616,7 @@ impl CudaDevice {
 
     /// A selected catalogue never silently falls back for unsupported MoE dtypes.
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub fn dkr_moe_admit(&self, gguf: bool, dtype: DType) -> Result<()> {
+    pub fn catalogue_moe_admit(&self, gguf: bool, dtype: DType) -> Result<()> {
         let catalog = &self.cuda_catalogue;
         let tag = match dtype {
             DType::F16 => "f16",
@@ -631,7 +631,7 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub fn dkr_moe_simt_plan(
+    pub fn catalogue_moe_simt_plan(
         &self,
         e: usize,
         n: usize,
@@ -646,7 +646,7 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub fn dkr_moe_gguf_plan(
+    pub fn catalogue_moe_gguf_plan(
         &self,
         codec: &str,
         n: usize,
@@ -673,12 +673,12 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn dkr_mmvq_func(&self, name: &str) -> Result<CudaFunc> {
+    pub(crate) fn catalogue_mmvq_func(&self, name: &str) -> Result<CudaFunc> {
         let packages = &self.cuda_catalogue;
         let artifact = packages
             .mmvq_ptx()
-            .ok_or_else(|| crate::Error::Msg("DKR MMVQ package missing".into()))?;
-        let (func, first) = self.get_or_load_dkr_func(artifact, name)?;
+            .ok_or_else(|| crate::Error::Msg("CUDA catalogue MMVQ package missing".into()))?;
+        let (func, first) = self.get_or_load_catalogue_function(artifact, name)?;
         if first {
             packages.record_mmvq_loaded();
         }
@@ -712,7 +712,7 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn dkr_mmq_configs(
+    pub(crate) fn catalogue_mmq_configs(
         &self,
         codec: &str,
         rows: u32,
@@ -728,12 +728,12 @@ impl CudaDevice {
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub(crate) fn dkr_mmq_func(&self, family: &str, key: &str) -> Result<CudaFunc> {
+    pub(crate) fn catalogue_mmq_func(&self, family: &str, key: &str) -> Result<CudaFunc> {
         let packages = &self.cuda_catalogue;
         let (artifact, name) = packages
             .mmq_entry(family, key)
             .ok_or_else(|| crate::Error::Msg(format!("unknown native entry {family}/{key}")))?;
-        let (func, first) = self.get_or_load_dkr_func(artifact, name)?;
+        let (func, first) = self.get_or_load_catalogue_function(artifact, name)?;
         if first {
             packages.record_mmq_loaded(family);
         }
@@ -742,16 +742,16 @@ impl CudaDevice {
 
     /// Experimental native MoE provider; caller must uphold tensor/stream ABI.
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub fn dkr_moe_enabled(&self) -> bool {
+    pub fn cuda_kernel_catalogue_enabled(&self) -> bool {
         true
     }
 
     #[cfg(feature = "cuda-kernel-catalog")]
-    pub fn dkr_moe_function(&self, family: &str, key: &str) -> Result<CudaFunc> {
+    pub fn catalogue_moe_function(&self, family: &str, key: &str) -> Result<CudaFunc> {
         if !matches!(family, "moe_simt_f16" | "moe_gguf") {
-            crate::bail!("invalid DKR MoE family");
+            crate::bail!("invalid CUDA catalogue MoE family");
         }
-        self.dkr_mmq_func(family, key)
+        self.catalogue_mmq_func(family, key)
     }
 
     pub fn cublas_handle(&self) -> Arc<cudarc::cublas::CudaBlas> {
@@ -773,9 +773,9 @@ impl CudaDevice {
         #[cfg(feature = "cuda-kernel-catalog")]
         let cuda_catalogue = Arc::new(cuda_catalogue::ExternalModules::from_env(&context)?);
         #[cfg(feature = "cuda-kernel-catalog")]
-        let dkr_image_mode = {
-            let mode = dkr_image_policy::DkrImageMode::from_environment()?;
-            if std::env::var_os("CANDLE_DKR_TRACE").is_some() {
+        let cuda_image_mode = {
+            let mode = cuda_image_policy::CudaImageMode::from_environment()?;
+            if std::env::var_os("CANDLE_CUDA_KERNEL_CATALOG_TRACE").is_some() {
                 eprintln!(
                     "CANDLE_CUDA_CATALOG_IMAGE_POLICY requested={} selected={}",
                     mode.as_str(),
@@ -796,7 +796,7 @@ impl CudaDevice {
             #[cfg(feature = "cuda-kernel-catalog")]
             cuda_catalogue,
             #[cfg(feature = "cuda-kernel-catalog")]
-            dkr_image_mode,
+            cuda_image_mode,
             seed_value: Arc::new(RwLock::new(299792458)),
         })
     }

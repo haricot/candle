@@ -149,7 +149,7 @@ fn modelopt_packed_loader_and_dp4a_gpu_sm61() -> Result<()> {
 
 #[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 #[test]
-fn dkr_fp4_auto_matches_selected_route_cuda() -> Result<()> {
+fn catalogue_fp4_auto_matches_selected_route_cuda() -> Result<()> {
     use candle_core::quantized::nvfp4_native::{Nvfp4Native, W4A8Variant};
     use half::f16;
     let device = Device::new_cuda(0)?;

@@ -13,11 +13,11 @@ fn layout(t: &Tensor, dev: &CudaDevice, dtype: DType, len: usize) -> Result<()> 
         || t.device().as_cuda_device()?.id() != dev.id()
         || !t.is_contiguous()
     {
-        candle::bail!("DKR MoE dtype, device, shape or layout mismatch");
+        candle::bail!("CUDA catalogue MoE dtype, device, shape or layout mismatch");
     }
     let (_, l) = t.storage_and_layout();
     if l.start_offset() != 0 {
-        candle::bail!("DKR MoE requires zero storage offset");
+        candle::bail!("CUDA catalogue MoE requires zero storage offset");
     }
     Ok(())
 }
@@ -47,7 +47,7 @@ fn dimensions(
         || n.checked_mul(k).is_none_or(|v| v > i32::MAX as usize)
         || r.checked_mul(k).is_none_or(|v| v > i32::MAX as usize)
     {
-        candle::bail!("DKR MoE geometry exceeds native ABI");
+        candle::bail!("CUDA catalogue MoE geometry exceeds native ABI");
     }
     Ok((r, m))
 }
@@ -105,7 +105,7 @@ pub(super) fn simt(
     let dev = input.device().as_cuda_device()?;
     let (e, n, k) = weights.dims3()?;
     let (r, m) = dimensions(input, route, topk, e, n, k)?;
-    let [count_cfg, scan_cfg, gemm_cfg] = dev.dkr_moe_simt_plan(e, n, k, m)?;
+    let [count_cfg, scan_cfg, gemm_cfg] = dev.catalogue_moe_simt_plan(e, n, k, m)?;
     layout(input, dev, DType::F16, r * k)?;
     layout(
         weights,
@@ -116,9 +116,9 @@ pub(super) fn simt(
     )?;
     routing(dev, route, sorted, experts, m)?;
     let stream = dev.cuda_stream();
-    let count = dev.dkr_moe_function("moe_simt_f16", "count")?;
-    let scan = dev.dkr_moe_function("moe_simt_f16", "scan")?;
-    let gemm = dev.dkr_moe_function("moe_simt_f16", "gemm")?;
+    let count = dev.catalogue_moe_function("moe_simt_f16", "count")?;
+    let scan = dev.catalogue_moe_function("moe_simt_f16", "scan")?;
+    let gemm = dev.catalogue_moe_function("moe_simt_f16", "gemm")?;
     let mut counts = dev.alloc_zeros::<u32>(e)?;
     let mut offsets = unsafe { dev.alloc::<u32>(e + 1)? };
     let mut out = unsafe { dev.alloc::<half::f16>(m * n)? };
@@ -184,7 +184,7 @@ pub(super) fn gguf(
     let (e, n, k) = weights.shape().dims3()?;
     let (r, m) = dimensions(input, route, topk, e, n, k)?;
     if weights.device().as_cuda_device()?.id() != dev.id() {
-        candle::bail!("DKR GGUF MoE device mismatch");
+        candle::bail!("CUDA catalogue GGUF MoE device mismatch");
     }
     let codec = match weights.dtype() {
         GgmlDType::Q8_0 => "q8_0",
@@ -193,14 +193,15 @@ pub(super) fn gguf(
         GgmlDType::Q3K => "q3_k",
         GgmlDType::Q5K => "q5_k",
         GgmlDType::Q6K => "q6_k",
-        _ => candle::bail!("unsupported DKR GGUF MoE codec"),
+        _ => candle::bail!("unsupported CUDA catalogue GGUF MoE codec"),
     };
-    let (padded, scratch_bytes, quant_cfg, gemm_cfg) = dev.dkr_moe_gguf_plan(codec, n, k, r, m)?;
+    let (padded, scratch_bytes, quant_cfg, gemm_cfg) =
+        dev.catalogue_moe_gguf_plan(codec, n, k, r, m)?;
     layout(input, dev, DType::F32, r * k)?;
     routing(dev, route, sorted, experts, m)?;
     let stream = dev.cuda_stream();
-    let quant = dev.dkr_moe_function("moe_gguf", "quantize")?;
-    let gemm = dev.dkr_moe_function("moe_gguf", codec)?;
+    let quant = dev.catalogue_moe_function("moe_gguf", "quantize")?;
+    let gemm = dev.catalogue_moe_function("moe_gguf", codec)?;
     // Candle's stream-ordered allocations, no direct cudaMallocAsync FFI.
     let mut scratch = unsafe { dev.alloc::<u8>(scratch_bytes)? };
     let mut out = unsafe { dev.alloc::<f32>(m * n)? };

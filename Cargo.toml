@@ -2,7 +2,6 @@
 members = [
     "candle-core",
     "candle-kernel-catalog",
-    "dkr-kernel-registry",
     "candle-datasets",
     "candle-examples",
     "candle-nn",

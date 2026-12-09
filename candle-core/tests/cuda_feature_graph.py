@@ -12,7 +12,6 @@ CORE = "candle-core"
 NN = "candle-nn"
 KERNELS = "candle-kernels"
 CATALOG = "candle-kernel-catalog"
-REGISTRY = "dkr-kernel-registry"
 CANONICAL = "cuda-kernel-catalog"
 WRAPPERS = ("candle-transformers", "candle-pyo3")
 
@@ -65,14 +64,14 @@ def classic(graph):
 def catalog(graph):
     expect(graph, CORE, "cuda", CANONICAL)
     expect(graph, KERNELS, CANONICAL)
-    assert {CATALOG, REGISTRY} <= graph.keys()
+    assert CATALOG in graph
 
 
 def main():
     for package in (CORE, NN, *WRAPPERS):
         cpu = resolved(package)
         reject(cpu, CORE, "cuda", CANONICAL)
-        cuda_packages = {KERNELS, CATALOG, REGISTRY} & cpu.keys()
+        cuda_packages = {KERNELS, CATALOG} & cpu.keys()
         assert not cuda_packages, (package, "CPU build pulled in CUDA dependencies", cuda_packages)
         classic(resolved(package, "cuda"))
         feature_graph = resolved(package, CANONICAL)

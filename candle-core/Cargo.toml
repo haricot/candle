@@ -38,14 +38,12 @@ zerocopy = { workspace = true }
 zip = { workspace = true }
 parking_lot = "0.12.5"
 sha2 = { version = "0.10", optional = true }
-dkr-kernel-registry = { path = "../dkr-kernel-registry", version = "0.1.0", optional = true }
 serde_json = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokenizers = { workspace = true, features = ["fancy-regex"] }
 
 [dev-dependencies]
 candle-kernel-catalog = { workspace = true }
-dkr-kernel-registry = { path = "../dkr-kernel-registry" }
 sha2 = "0.10"
 serde_json = { workspace = true }
 anyhow = { workspace = true }
@@ -56,13 +54,12 @@ criterion = { workspace = true }
 candle-kernel-catalog = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { version = "0.10", optional = true }
-dkr-kernel-registry = { path = "../dkr-kernel-registry", version = "0.1.0", optional = true }
 
 [features]
 default = []
 cuda = ["cudarc", "dep:candle-kernels"]
 # Consume verified CUDA images without building the traditional producer.
-cuda-kernel-catalog = ["cuda", "dep:candle-kernel-catalog", "candle-kernels/cuda-kernel-catalog", "dep:sha2", "dep:serde_json", "dep:dkr-kernel-registry"]
+cuda-kernel-catalog = ["cuda", "dep:candle-kernel-catalog", "candle-kernels/cuda-kernel-catalog", "dep:sha2", "dep:serde_json"]
 cutile = ["cuda", "dep:cutile"]
 cudnn = ["cuda", "cudarc/cudnn"]
 nccl = ["cuda", "cudarc/nccl"]
