@@ -1,7 +1,7 @@
 use super::contract;
+use dkr_kernel_registry::VerifiedArtifact;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use dkr_kernel_registry::VerifiedArtifact;
 use std::collections::BTreeMap;
 
 pub(super) fn validate(manifest: &Value, name: &str, ptx: &str) -> std::result::Result<(), String> {
@@ -40,13 +40,18 @@ pub(super) type NativeSymbols = Option<BTreeMap<String, String>>;
 
 /// One verification entrypoint for build-time embedding and filesystem loading.
 pub(super) fn verify_package(
-    manifest: &Value, name: &str, ptx: String,
+    manifest: &Value,
+    name: &str,
+    ptx: String,
 ) -> Result<(VerifiedArtifact, NativeSymbols), String> {
     validate(manifest, name, &ptx)?;
-    let target = manifest["target_cc"].as_u64()
+    let target = manifest["target_cc"]
+        .as_u64()
         .and_then(|cc| u32::try_from(cc).ok())
         .ok_or("invalid native package target")?;
-    let digest = manifest["sha256"].as_str().ok_or("missing native package digest")?;
+    let digest = manifest["sha256"]
+        .as_str()
+        .ok_or("missing native package digest")?;
     let artifact = VerifiedArtifact::new(ptx, target, digest)?;
     // The legacy validator has already checked these exact maps against the PTX.
     let field = if name.starts_with("moe_") {
@@ -56,8 +61,10 @@ pub(super) fn verify_package(
     } else {
         None
     };
-    let symbols = field.map(|key| serde_json::from_value::<BTreeMap<String, String>>(manifest[key].clone()))
-        .transpose().map_err(|e| format!("invalid native entry map: {e}"))?;
+    let symbols = field
+        .map(|key| serde_json::from_value::<BTreeMap<String, String>>(manifest[key].clone()))
+        .transpose()
+        .map_err(|e| format!("invalid native entry map: {e}"))?;
     if let Some(map) = &symbols {
         if map.values().any(|symbol| !artifact.has_entry(symbol)) {
             return Err("native entry map references an absent PTX symbol".into());

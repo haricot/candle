@@ -1,17 +1,17 @@
-use std::{env, fs, path::PathBuf};
-use sha2::{Digest, Sha256};
 use candle_kernel_catalog::{bf16_recipe, fp4_recipe, fp8_recipe, routed_recipe, s31 as contract};
+use sha2::{Digest, Sha256};
+use std::{env, fs, path::PathBuf};
 
-#[path = "../src/cuda_backend/dkr_s31_validation.rs"]
-mod validation;
+#[path = "../src/cuda_backend/dkr_catalog_build_policy.rs"]
+mod catalog_build_policy;
+#[path = "../src/cuda_backend/dkr_cubin_inventory.rs"]
+mod cubin_inventory;
 #[path = "../src/cuda_backend/dkr_native_catalog.rs"]
 mod native_catalog;
 #[path = "../src/cuda_backend/dkr_s55b_build.rs"]
 mod neutral_recipe_build;
-#[path = "../src/cuda_backend/dkr_cubin_inventory.rs"]
-mod cubin_inventory;
-#[path = "../src/cuda_backend/dkr_catalog_build_policy.rs"]
-mod catalog_build_policy;
+#[path = "../src/cuda_backend/dkr_s31_validation.rs"]
+mod validation;
 
 const EMBED_ENV: &str = "DKR_EMBED_NATIVE_DIR";
 const CUBIN_ENV: &str = "DKR_EMBED_CUBIN_DIR";
@@ -25,8 +25,12 @@ const MAX_CUBIN_BYTES: usize = 32 * 1024 * 1024;
 pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_EMBEDDED");
     use catalog_build_policy::{Deployment, Inputs};
-    let Deployment { sealed: strict, cubin: cubin_enabled, attested: cudaforge_catalogue,
-        qualified_default } = Deployment::select(Inputs {
+    let Deployment {
+        sealed: strict,
+        cubin: cubin_enabled,
+        attested: cudaforge_catalogue,
+        qualified_default,
+    } = Deployment::select(Inputs {
         unified: env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some(),
         legacy_sealed: env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some(),
         legacy_cubin: env::var_os("CARGO_FEATURE_CUDA_DKR_CUBIN_EMBEDDED").is_some(),
@@ -52,7 +56,9 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_CUDAFORGE_CATALOG");
     println!("cargo:rerun-if-env-changed={CUDAFORGE_ENV}");
     if cudaforge_catalogue && (!neutral_recipes || !cubin_enabled) {
-        return Err("Cudaforge catalogue requires verified neutral recipes and embedded CUBIN".into());
+        return Err(
+            "Cudaforge catalogue requires verified neutral recipes and embedded CUBIN".into(),
+        );
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_NEUTRAL_RECIPES");
     println!("cargo:rerun-if-env-changed={RECIPES_ENV}");
@@ -70,7 +76,13 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         if env::var_os(EMBED_ENV).is_none() {
             return Err("sealed CUDA catalogue requires DKR_EMBED_NATIVE_DIR at build time".into());
         }
-        for feature in ["CUDA_DKR_S31", "CUDA_LEGACY_BF16", "CUDA_LEGACY_FP8", "CUDA_LEGACY_FP4", "CUTILE"] {
+        for feature in [
+            "CUDA_DKR_S31",
+            "CUDA_LEGACY_BF16",
+            "CUDA_LEGACY_FP8",
+            "CUDA_LEGACY_FP4",
+            "CUTILE",
+        ] {
             if env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {
                 return Err(format!("cuda-dkr-embedded forbids feature {feature}").into());
             }
@@ -82,18 +94,27 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     let mut rows = Vec::new();
     let mut cubin_rows = Vec::new();
     let cubin_input: Option<(PathBuf, serde_json::Value)> = if cubin_enabled {
-        let p = PathBuf::from(env::var_os(CUBIN_ENV)
-            .ok_or("cuda-dkr-cubin-embedded requires DKR_EMBED_CUBIN_DIR")?);
-        if !p.is_absolute() { return Err("DKR_EMBED_CUBIN_DIR must be absolute".into()); }
+        let p = PathBuf::from(
+            env::var_os(CUBIN_ENV).ok_or("cuda-dkr-cubin-embedded requires DKR_EMBED_CUBIN_DIR")?,
+        );
+        if !p.is_absolute() {
+            return Err("DKR_EMBED_CUBIN_DIR must be absolute".into());
+        }
         let dir = p.canonicalize()?;
-        if !dir.is_dir() { return Err("CUBIN input must be a directory".into()); }
+        if !dir.is_dir() {
+            return Err("CUBIN input must be a directory".into());
+        }
         let mf = dir.join("manifest.json");
         println!("cargo:rerun-if-changed={}", mf.display());
         let bytes = fs::read(&mf)?;
-        if bytes.len() > 256 * 1024 { return Err("CUBIN manifest too large".into()); }
+        if bytes.len() > 256 * 1024 {
+            return Err("CUBIN manifest too large".into());
+        }
         let v: serde_json::Value = serde_json::from_slice(&bytes)?;
         Some((dir, v))
-    } else { None };
+    } else {
+        None
+    };
     let mut catalog_target = None;
     let mut root_literal = "None".to_owned();
     let mut recipe_literal = "None".to_owned();
@@ -162,7 +183,8 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 println!("cargo:rerun-if-changed={}", resolved.display());
                 let data = fs::read(&resolved)?;
-                if data.len() < 64 || data.len() > MAX_CUBIN_BYTES || !data.starts_with(b"\x7fELF") {
+                if data.len() < 64 || data.len() > MAX_CUBIN_BYTES || !data.starts_with(b"\x7fELF")
+                {
                     return Err(format!("CUBIN {name} is not an acceptable ELF image").into());
                 }
                 let image_sha = format!("{:x}", Sha256::digest(&data));
@@ -183,8 +205,9 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     // S5.5a: the verified embedded manifest determines whether the
     // runtime uses an MMQ table or the historical compatibility recipe.
     if neutral_mmq {
-        let original = PathBuf::from(env::var_os(EMBED_ENV)
-            .ok_or("missing embedded native catalogue")?).canonicalize()?;
+        let original =
+            PathBuf::from(env::var_os(EMBED_ENV).ok_or("missing embedded native catalogue")?)
+                .canonicalize()?;
         let source_index = original.join(native_catalog::INDEX);
         // S5.1 accepts an absent index as a sealed legacy catalogue.
         // Preserve this distinction instead of generating an index inside
@@ -194,9 +217,14 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         };
-        let index_mode = if index_sha.is_some() { "present" } else { "legacy-absent" };
-        let meta_root = PathBuf::from(env::var_os(MMQ_ENV)
-            .ok_or("S5.5a requires DKR_EMBED_S55_MMQ_DIR at build time")?);
+        let index_mode = if index_sha.is_some() {
+            "present"
+        } else {
+            "legacy-absent"
+        };
+        let meta_root = PathBuf::from(
+            env::var_os(MMQ_ENV).ok_or("S5.5a requires DKR_EMBED_S55_MMQ_DIR at build time")?,
+        );
         if !meta_root.is_absolute() {
             return Err("S5.5a MMQ recipe directory must be absolute".into());
         }
@@ -225,27 +253,39 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
             return Err("S5.5a incomplete/extra MMQ codec family".into());
         }
         let number = |name: &str| -> Result<u32, Box<dyn std::error::Error>> {
-            let n = v[name].as_u64().ok_or("MMQ global field is not an unsigned integer")?;
+            let n = v[name]
+                .as_u64()
+                .ok_or("MMQ global field is not an unsigned integer")?;
             Ok(u32::try_from(n)?)
         };
         let row_tile = number("row_tile")?;
         let padding = number("quant_padding")?;
         let warp = number("warp")?;
         let max_shared = number("max_shared_bytes")?;
-        if row_tile == 0 || row_tile > 1024
-            || padding == 0 || padding > 65536
-            || warp == 0 || warp > 64 || max_shared == 0 || max_shared > 65536
+        if row_tile == 0
+            || row_tile > 1024
+            || padding == 0
+            || padding > 65536
+            || warp == 0
+            || warp > 64
+            || max_shared == 0
+            || max_shared > 65536
         {
             return Err("S5.5a out-of-range general MMQ geometry".into());
         }
-        let parse_block = |name: &str| -> Result<(u32,u32,u32), Box<dyn std::error::Error>> {
+        let parse_block = |name: &str| -> Result<(u32, u32, u32), Box<dyn std::error::Error>> {
             let arr = v[name].as_array().ok_or("MMQ block must be a 3-vector")?;
-            if arr.len() != 3 { return Err("MMQ block must have 3 dimensions".into()); }
+            if arr.len() != 3 {
+                return Err("MMQ block must have 3 dimensions".into());
+            }
             let get = |i: usize| -> Result<u32, Box<dyn std::error::Error>> {
-                Ok(u32::try_from(arr[i].as_u64().ok_or("invalid MMQ block entry")?)?)
+                Ok(u32::try_from(
+                    arr[i].as_u64().ok_or("invalid MMQ block entry")?,
+                )?)
             };
-            let block = (get(0)?,get(1)?,get(2)?);
-            let product = [block.0, block.1, block.2].into_iter()
+            let block = (get(0)?, get(1)?, get(2)?);
+            let product = [block.0, block.1, block.2]
+                .into_iter()
                 .try_fold(1u32, u32::checked_mul);
             if !matches!(product, Some(1..=1024)) {
                 return Err("MMQ block has illegal CUDA thread count".into());
@@ -256,19 +296,22 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         let mb = parse_block("matrix_block")?;
         let mut generated = Vec::new();
         for &codec in contract::MMVQ_CODECS {
-            let record = meta_codecs.get(codec).ok_or("S5.5a missing declared codec")?;
+            let record = meta_codecs
+                .get(codec)
+                .ok_or("S5.5a missing declared codec")?;
             let family = format!("mmq_instance_{codec}");
             if record["family"].as_str() != Some(family.as_str()) {
                 return Err(format!("S5.5a wrong family for {codec}").into());
             }
             let ptx = original.join(&family).join(format!("{family}.ptx"));
-            let real_sha = format!("{:x}",Sha256::digest(fs::read(&ptx)?));
+            let real_sha = format!("{:x}", Sha256::digest(fs::read(&ptx)?));
             if record["ptx_sha256"].as_str() != Some(real_sha.as_str()) {
                 return Err(format!("S5.5a PTX provenance mismatch for {family}").into());
             }
-            let source_manifest: serde_json::Value = serde_json::from_slice(
-                &fs::read(original.join(&family).join("manifest.json"))?)?;
-            let exported = source_manifest["mmq_entries"].as_object()
+            let source_manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(original.join(&family).join("manifest.json"))?)?;
+            let exported = source_manifest["mmq_entries"]
+                .as_object()
                 .ok_or("qualified native MMQ template map missing")?;
             if exported.len() != 16 {
                 return Err(format!("S5.5a native MMQ symbol map incomplete: {family}").into());
@@ -280,17 +323,21 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
             let mut generated_tiles = Vec::new();
             let mut prev_width = 0;
             for tile in tiles {
-                let width = u32::try_from(tile["width"].as_u64()
-                    .ok_or("invalid MMQ tile width")?)?;
-                let shared = u32::try_from(tile["shared_bytes"].as_u64()
-                    .ok_or("invalid MMQ shared memory")?)?;
+                let width = u32::try_from(tile["width"].as_u64().ok_or("invalid MMQ tile width")?)?;
+                let shared = u32::try_from(
+                    tile["shared_bytes"]
+                        .as_u64()
+                        .ok_or("invalid MMQ shared memory")?,
+                )?;
                 if width <= prev_width || width > 1024 || shared == 0 || shared > max_shared {
                     return Err(format!("S5.5a illegal MMQ tile for {family}").into());
                 }
-                for checked in [0,1] {
+                for checked in [0, 1] {
                     let key = format!("{width}:{checked}");
                     if exported.get(&key).and_then(|s| s.as_str()).is_none() {
-                        return Err(format!("S5.5a missing actual symbol key {family}/{key}").into());
+                        return Err(
+                            format!("S5.5a missing actual symbol key {family}/{key}").into()
+                        );
                     }
                 }
                 generated_tiles.push(format!(
@@ -311,9 +358,15 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
              max_shared_bytes:{max_shared}, \
              quant_block:({},{},{}), matrix_block:({},{},{}), \
              codecs:&[{}] }});\n",
-            qb.0,qb.1,qb.2,mb.0,mb.1,mb.2,generated.join(",")
+            qb.0,
+            qb.1,
+            qb.2,
+            mb.0,
+            mb.1,
+            mb.2,
+            generated.join(",")
         );
-        fs::write(out.join("dkr_neutral_mmq.rs"),generated)?;
+        fs::write(out.join("dkr_neutral_mmq.rs"), generated)?;
         println!("cargo:warning=DKR_R124_S55A_EMBEDDED_MMQ={codec_count}");
     }
     if !neutral_mmq {
@@ -323,13 +376,22 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     if neutral_recipes {
-        let root = PathBuf::from(env::var_os(EMBED_ENV)
-            .ok_or("S5.5b requires sealed DKR_EMBED_NATIVE_DIR")?).canonicalize()?;
-        let descriptor = PathBuf::from(env::var_os(RECIPES_ENV)
-            .ok_or("S5.5b requires DKR_EMBED_S55B_RECIPES_DIR")?);
-        let mmq_dir = PathBuf::from(env::var_os(MMQ_ENV)
-            .ok_or("S5.5b requires DKR_EMBED_S55_MMQ_DIR")?);
-        neutral_recipe_build::generate(&out,&root,&descriptor,&mmq_dir, catalog_target.ok_or("missing validated catalogue target")?)?;
+        let root = PathBuf::from(
+            env::var_os(EMBED_ENV).ok_or("S5.5b requires sealed DKR_EMBED_NATIVE_DIR")?,
+        )
+        .canonicalize()?;
+        let descriptor = PathBuf::from(
+            env::var_os(RECIPES_ENV).ok_or("S5.5b requires DKR_EMBED_S55B_RECIPES_DIR")?,
+        );
+        let mmq_dir =
+            PathBuf::from(env::var_os(MMQ_ENV).ok_or("S5.5b requires DKR_EMBED_S55_MMQ_DIR")?);
+        neutral_recipe_build::generate(
+            &out,
+            &root,
+            &descriptor,
+            &mmq_dir,
+            catalog_target.ok_or("missing validated catalogue target")?,
+        )?;
     }
     if !neutral_recipes {
         fs::write(
@@ -340,22 +402,25 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     if cudaforge_catalogue {
         // Strict, cross-attested derived manifests: no runtime producer paths,
         // no text policy inferred from GPU type, no mutation of sealed inputs.
-        let dir = PathBuf::from(env::var_os(CUDAFORGE_ENV)
-            .ok_or("S5.5c requires DKR_EMBED_S55C_CUDAFORGE_DIR")?);
+        let dir = PathBuf::from(
+            env::var_os(CUDAFORGE_ENV).ok_or("S5.5c requires DKR_EMBED_S55C_CUDAFORGE_DIR")?,
+        );
         if !dir.is_absolute() {
             return Err("S5.5c catalogue path must be absolute".into());
         }
         let dir = dir.canonicalize()?;
         let bundle_path = dir.join("catalogue.json");
-        println!("cargo:rerun-if-changed={}",bundle_path.display());
+        println!("cargo:rerun-if-changed={}", bundle_path.display());
         let bytes = fs::read(&bundle_path)?;
-        if bytes.len()>256*1024 {return Err("S5.5c bundle manifest too large".into());}
-        let bundle:serde_json::Value=serde_json::from_slice(&bytes)?;
+        if bytes.len() > 256 * 1024 {
+            return Err("S5.5c bundle manifest too large".into());
+        }
+        let bundle: serde_json::Value = serde_json::from_slice(&bytes)?;
         let cc = catalog_target.ok_or("missing validated catalogue target")?;
-        if bundle["schema"].as_str()!=Some(CUDAFORGE_SCHEMA)
-            || bundle["producer"].as_str()!=Some("cudaforge")
-            || bundle["producer_command"].as_str()!=Some("dkr-cudaforge-catalog")
-            || bundle["target_cc"].as_u64()!=Some(u64::from(cc))
+        if bundle["schema"].as_str() != Some(CUDAFORGE_SCHEMA)
+            || bundle["producer"].as_str() != Some("cudaforge")
+            || bundle["producer_command"].as_str() != Some("dkr-cudaforge-catalog")
+            || bundle["target_cc"].as_u64() != Some(u64::from(cc))
         {
             return Err("S5.5c catalogue schema/producer/target cardinality mismatch".into());
         }
@@ -367,30 +432,42 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mmq = dir.join("mmq").canonicalize()?;
         let recipes = dir.join("recipes").canonicalize()?;
-        let runtime_mmq = PathBuf::from(env::var_os(MMQ_ENV)
-            .ok_or("S5.5c missing S5.5a recipe input")?).canonicalize()?;
-        let runtime_recipes = PathBuf::from(env::var_os(RECIPES_ENV)
-            .ok_or("S5.5c missing S5.5b recipe input")?).canonicalize()?;
-        if mmq!=runtime_mmq || recipes!=runtime_recipes {
-            return Err("S5.5c runtime recipe paths do not match attested Cudaforge outputs".into());
+        let runtime_mmq =
+            PathBuf::from(env::var_os(MMQ_ENV).ok_or("S5.5c missing S5.5a recipe input")?)
+                .canonicalize()?;
+        let runtime_recipes =
+            PathBuf::from(env::var_os(RECIPES_ENV).ok_or("S5.5c missing S5.5b recipe input")?)
+                .canonicalize()?;
+        if mmq != runtime_mmq || recipes != runtime_recipes {
+            return Err(
+                "S5.5c runtime recipe paths do not match attested Cudaforge outputs".into(),
+            );
         }
-        let mmq_bytes=fs::read(mmq.join("manifest.json"))?;
-        let recipes_bytes=fs::read(recipes.join("manifest.json"))?;
-        let cubins = PathBuf::from(env::var_os(CUBIN_ENV)
-            .ok_or("S5.5c CUBIN inventory input missing")?).canonicalize()?;
-        let cubin_bytes=fs::read(cubins.join("manifest.json"))?;
-        let mmq_sha=format!("{:x}",Sha256::digest(&mmq_bytes));
-        let recipes_sha=format!("{:x}",Sha256::digest(&recipes_bytes));
-        let cubin_sha=format!("{:x}",Sha256::digest(&cubin_bytes));
-        if bundle["mmq_manifest_sha256"].as_str()!=Some(mmq_sha.as_str())
-            || bundle["recipes_manifest_sha256"].as_str()!=Some(recipes_sha.as_str())
-            || bundle["cubin_manifest_sha256"].as_str()!=Some(cubin_sha.as_str()) {
+        let mmq_bytes = fs::read(mmq.join("manifest.json"))?;
+        let recipes_bytes = fs::read(recipes.join("manifest.json"))?;
+        let cubins =
+            PathBuf::from(env::var_os(CUBIN_ENV).ok_or("S5.5c CUBIN inventory input missing")?)
+                .canonicalize()?;
+        let cubin_bytes = fs::read(cubins.join("manifest.json"))?;
+        let mmq_sha = format!("{:x}", Sha256::digest(&mmq_bytes));
+        let recipes_sha = format!("{:x}", Sha256::digest(&recipes_bytes));
+        let cubin_sha = format!("{:x}", Sha256::digest(&cubin_bytes));
+        if bundle["mmq_manifest_sha256"].as_str() != Some(mmq_sha.as_str())
+            || bundle["recipes_manifest_sha256"].as_str() != Some(recipes_sha.as_str())
+            || bundle["cubin_manifest_sha256"].as_str() != Some(cubin_sha.as_str())
+        {
             return Err("S5.5c derived recipe/CUBIN manifest digests inconsistent".into());
         }
-        let mmq_v:serde_json::Value=serde_json::from_slice(&mmq_bytes)?;
-        let recipes_v:serde_json::Value=serde_json::from_slice(&recipes_bytes)?;
-        let recipe_count = recipes_v["recipes"].as_object().ok_or("missing recipes")?.len();
-        let codec_count = mmq_v["codecs"].as_object().ok_or("missing MMQ codecs")?.len();
+        let mmq_v: serde_json::Value = serde_json::from_slice(&mmq_bytes)?;
+        let recipes_v: serde_json::Value = serde_json::from_slice(&recipes_bytes)?;
+        let recipe_count = recipes_v["recipes"]
+            .as_object()
+            .ok_or("missing recipes")?
+            .len();
+        let codec_count = mmq_v["codecs"]
+            .as_object()
+            .ok_or("missing MMQ codecs")?
+            .len();
         let family_count = rows.len();
         if bundle["family_count"].as_u64() != Some(family_count as u64)
             || bundle["recipe_count"].as_u64() != Some(recipe_count as u64)
@@ -398,38 +475,47 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("S5.5c bundle counts differ from the verified inventories".into());
         }
-        if bundle["source_seal_sha256"]!=mmq_v["source_seal_sha256"]
-            || bundle["source_seal_sha256"]!=recipes_v["source_seal_sha256"]
-            || bundle["source_index_sha256"]!=mmq_v["source_index_sha256"]
-            || bundle["source_index_sha256"]!=recipes_v["source_index_sha256"]
-            || bundle["source_index_mode"]!=mmq_v["source_index_mode"]
-            || bundle["source_index_mode"]!=recipes_v["source_index_mode"]
-            || mmq_v["target_cc"]!=bundle["target_cc"]
-            || recipes_v["target_cc"]!=bundle["target_cc"]
+        if bundle["source_seal_sha256"] != mmq_v["source_seal_sha256"]
+            || bundle["source_seal_sha256"] != recipes_v["source_seal_sha256"]
+            || bundle["source_index_sha256"] != mmq_v["source_index_sha256"]
+            || bundle["source_index_sha256"] != recipes_v["source_index_sha256"]
+            || bundle["source_index_mode"] != mmq_v["source_index_mode"]
+            || bundle["source_index_mode"] != recipes_v["source_index_mode"]
+            || mmq_v["target_cc"] != bundle["target_cc"]
+            || recipes_v["target_cc"] != bundle["target_cc"]
         {
             return Err("S5.5c receipt/PTX/index/target provenance mismatch".into());
         }
         // The two sub-manifests also pass all existing S5.5a/S5.5b
         // build verifiers: 10×8 MMQ tiles, PTX digests and entrypoint ABI.
-        fs::write(out.join("dkr_cudaforge_catalogue.rs"), format!(
-            "pub(super) const PRODUCER:&str=\"cudaforge\";\n\
+        fs::write(
+            out.join("dkr_cudaforge_catalogue.rs"),
+            format!(
+                "pub(super) const PRODUCER:&str=\"cudaforge\";\n\
              pub(super) const TARGET_CC:u32={cc};\n\
              pub(super) const FAMILY_COUNT:usize={family_count};\n\
              pub(super) const RECIPE_COUNT:usize={recipe_count};\n\
              pub(super) const ATTESTATION_SHA256:&str={:?};\n",
-            format!("{:x}",Sha256::digest(&bytes))
-        ))?;
+                format!("{:x}", Sha256::digest(&bytes))
+            ),
+        )?;
         println!("cargo:warning=DKR_R124_S55C_CUDAFORGE_ADMITTED=1 families={family_count} recipes={recipe_count}");
     }
     if cubin_enabled {
         assert_eq!(cubin_rows.len(), rows.len(), "incomplete CUBIN inventory");
-        println!("cargo:warning=CANDLE_DKR_CUBIN_EMBEDDED=1 packages={}", cubin_rows.len());
+        println!(
+            "cargo:warning=CANDLE_DKR_CUBIN_EMBEDDED=1 packages={}",
+            cubin_rows.len()
+        );
     }
     if strict {
         if rows.is_empty() {
             return Err("empty embedded catalogue".into());
         }
-        println!("cargo:warning=CANDLE_DKR_EMBEDDED_REQUIRED=1 packages={}", rows.len());
+        println!(
+            "cargo:warning=CANDLE_DKR_EMBEDDED_REQUIRED=1 packages={}",
+            rows.len()
+        );
     }
     fs::write(
         out.join("dkr_native_embedded.rs"),

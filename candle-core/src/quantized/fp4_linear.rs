@@ -3,8 +3,8 @@
 //! MXFP4 GGUF remains a GgmlDType::Mxfp4/QMatMul. ModelOpt NVFP4
 //! is NOT a GGUF dtype and must be constructed from its own packed payload.
 //! No silent MXFP4 -> NVFP4 conversion or W4A16 -> W4A8 dispatch.
-use crate::quantized::nvfp4_linear::{Nvfp4Mode, Nvfp4Linear};
 use crate::quantized::nvfp4_format::ModelOptNvfp4Shards;
+use crate::quantized::nvfp4_linear::{Nvfp4Linear, Nvfp4Mode};
 use crate::quantized::{GgmlDType, QMatMul, QTensor};
 use crate::{CudaDevice, Module, Result, Tensor};
 
@@ -83,7 +83,9 @@ impl Fp4Linear {
             (Self::Nvfp4(op), Fp4Execution::Nvfp4W4A8Reference) => {
                 op.forward(input, Nvfp4Mode::W4A8Reference)
             }
-            (Self::Nvfp4(op), Fp4Execution::Nvfp4W4A8Dp4a) => op.forward(input, Nvfp4Mode::W4A8Dp4a),
+            (Self::Nvfp4(op), Fp4Execution::Nvfp4W4A8Dp4a) => {
+                op.forward(input, Nvfp4Mode::W4A8Dp4a)
+            }
             (Self::Mxfp4(_), _) => crate::bail!("E7C refuses NVFP4 execution on GGUF MXFP4"),
             (Self::Nvfp4(_), _) => crate::bail!("E7C refuses MXFP4 execution on ModelOpt NVFP4"),
         }

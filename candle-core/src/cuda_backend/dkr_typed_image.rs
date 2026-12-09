@@ -3,11 +3,16 @@
 //! device-scoped image policy, CUDA context and admission/fallback rules.
 //! Operation manifests, argument ABI and producer attestations belong to callers.
 
-use super::{dkr_image_policy::DkrImageMode, CudaCacheStatus, CudaDevice, CudaFunc, CudaImageKeyRef, WrapErr};
+use super::{
+    dkr_image_policy::DkrImageMode, CudaCacheStatus, CudaDevice, CudaFunc, CudaImageKeyRef, WrapErr,
+};
 use crate::Result;
 use cudarc::driver::{CudaFunction, CudaModule};
 use cudarc::nvrtc::Ptx;
-use dkr_kernel_registry::{telemetry::{self, Event}, VerifiedArtifact, TYPED_ABI};
+use dkr_kernel_registry::{
+    telemetry::{self, Event},
+    VerifiedArtifact, TYPED_ABI,
+};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -17,8 +22,11 @@ const MAX_TYPED_CUBIN_BYTES: usize = 32 * 1024 * 1024;
 /// CUDA flag bits 8..15 carry unrelated control flags (LLVM ELF.h).
 /// The CUDA driver and function lookup remain the authority for image admission.
 fn validate_cubin(image: &[u8], expected_sha: &str, target_cc: u32) -> Result<()> {
-    if image.len() < 64 || image.len() > MAX_TYPED_CUBIN_BYTES
-        || !image.starts_with(b"\x7fELF") || image[4] != 2 || image[5] != 1
+    if image.len() < 64
+        || image.len() > MAX_TYPED_CUBIN_BYTES
+        || !image.starts_with(b"\x7fELF")
+        || image[4] != 2
+        || image[5] != 1
         || u16::from_le_bytes([image[18], image[19]]) != 190
         || (u32::from_le_bytes([image[48], image[49], image[50], image[51]]) & 0xff) != target_cc
     {

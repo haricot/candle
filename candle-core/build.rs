@@ -20,7 +20,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(feature = "cuda-dkr-catalog"))]
     {
         if std::env::var_os("DKR_EMBED_NATIVE_DIR").is_some() {
-            return Err("DKR_EMBED_NATIVE_DIR requires cuda-dkr-catalog (or compatibility cuda-dkr-s31)".into());
+            return Err(
+                "DKR_EMBED_NATIVE_DIR requires cuda-dkr-catalog (or compatibility cuda-dkr-s31)"
+                    .into(),
+            );
         }
         Ok(())
     }

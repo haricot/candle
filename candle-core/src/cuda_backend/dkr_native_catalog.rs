@@ -1,9 +1,21 @@
 //! Native catalogue inventory shared by the build script, runtime and producer.
 //! An inventory describes a qualified host-launch ABI, not just loadable PTX.
-use super::{contract, validation, fp8_recipe::{Fp8Recipe, S31_FP8}, fp4_recipe::{Fp4Recipe, S31_FP4}, bf16_recipe::{Bf16Recipe, S31_BF16}, routed_recipe::{RoutedRecipe,S31_ROUTED}};
+use super::{
+    bf16_recipe::{Bf16Recipe, S31_BF16},
+    contract,
+    fp4_recipe::{Fp4Recipe, S31_FP4},
+    fp8_recipe::{Fp8Recipe, S31_FP8},
+    routed_recipe::{RoutedRecipe, S31_ROUTED},
+    validation,
+};
 use dkr_kernel_registry::VerifiedArtifact;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, io::Read, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 pub(super) const INDEX: &str = "native-catalog.json";
 const SCHEMA: &str = "CANDLE-DKR-NATIVE-CATALOG-V1";
@@ -27,23 +39,45 @@ impl NativeRecipe {
         }
     }
 
-    pub(super) fn routed(self)->RoutedRecipe { match self {Self::S31NativeV1=>S31_ROUTED} }
+    pub(super) fn routed(self) -> RoutedRecipe {
+        match self {
+            Self::S31NativeV1 => S31_ROUTED,
+        }
+    }
 
-    pub(super) fn bf16(self) -> Bf16Recipe { match self { Self::S31NativeV1 => S31_BF16 } }
+    pub(super) fn bf16(self) -> Bf16Recipe {
+        match self {
+            Self::S31NativeV1 => S31_BF16,
+        }
+    }
 
-    pub(super) fn fp4(self) -> Fp4Recipe { match self { Self::S31NativeV1 => S31_FP4 } }
+    pub(super) fn fp4(self) -> Fp4Recipe {
+        match self {
+            Self::S31NativeV1 => S31_FP4,
+        }
+    }
 
     pub(super) fn fp8(self) -> Fp8Recipe {
-        match self { Self::S31NativeV1 => S31_FP8 }
+        match self {
+            Self::S31NativeV1 => S31_FP8,
+        }
     }
 
     pub(super) fn id(self) -> &'static str {
-        match self { Self::S31NativeV1 => LEGACY_RECIPE }
+        match self {
+            Self::S31NativeV1 => LEGACY_RECIPE,
+        }
     }
 
-    pub(super) fn mmq_geometry(self, codec: &str, rows: u32, batch: u32,
-        padded: u32, warp: i32, limit: i32) -> Result<MmqGeometry, String>
-    {
+    pub(super) fn mmq_geometry(
+        self,
+        codec: &str,
+        rows: u32,
+        batch: u32,
+        padded: u32,
+        warp: i32,
+        limit: i32,
+    ) -> Result<MmqGeometry, String> {
         match self {
             Self::S31NativeV1 => {
                 // Qualified S3.1 DP4A recipe: ordinary shared memory, no opt-in,
@@ -74,15 +108,23 @@ pub(super) struct NativeCatalog {
 }
 
 fn read_bounded(root: &Path, path: &Path, limit: usize) -> Result<String, String> {
-    let resolved = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    let resolved = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if !resolved.starts_with(root) || !resolved.is_file() {
         return Err(format!("invalid native catalogue path: {}", path.display()));
     }
     let mut text = Vec::new();
-    fs::File::open(&resolved).map_err(|e| e.to_string())?
-        .take((limit + 1) as u64).read_to_end(&mut text).map_err(|e| e.to_string())?;
+    fs::File::open(&resolved)
+        .map_err(|e| e.to_string())?
+        .take((limit + 1) as u64)
+        .read_to_end(&mut text)
+        .map_err(|e| e.to_string())?;
     if text.len() > limit {
-        return Err(format!("native catalogue file exceeds budget: {}", path.display()));
+        return Err(format!(
+            "native catalogue file exceeds budget: {}",
+            path.display()
+        ));
     }
     String::from_utf8(text).map_err(|e| e.to_string())
 }
@@ -93,7 +135,10 @@ impl NativeCatalog {
         Self {
             target_cc: contract::CC,
             recipe: NativeRecipe::S31NativeV1,
-            families: contract::FAMILIES.iter().map(|name| (*name).to_owned()).collect(),
+            families: contract::FAMILIES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
         }
     }
 
@@ -114,21 +159,33 @@ impl NativeCatalog {
     }
 
     fn parse(value: &Value) -> Result<Self, String> {
-        let object = value.as_object().ok_or("native catalogue must be an object")?;
-        if object.len() != 7 + (object.contains_key("fp8") as usize) + (object.contains_key("fp4") as usize) + (object.contains_key("bf16") as usize) + (object.contains_key("routed") as usize)
+        let object = value
+            .as_object()
+            .ok_or("native catalogue must be an object")?;
+        if object.len()
+            != 7 + (object.contains_key("fp8") as usize)
+                + (object.contains_key("fp4") as usize)
+                + (object.contains_key("bf16") as usize)
+                + (object.contains_key("routed") as usize)
             || value["schema"].as_str() != Some(SCHEMA)
             || value["abi"].as_str() != Some(dkr_kernel_registry::NATIVE_ABI)
         {
             return Err("unsupported native catalogue schema/ABI/launch recipe".into());
         }
-        let recipe = NativeRecipe::from_id(value["launch_recipe"].as_str().ok_or("missing native launch recipe")?)?;
+        let recipe = NativeRecipe::from_id(
+            value["launch_recipe"]
+                .as_str()
+                .ok_or("missing native launch recipe")?,
+        )?;
         if let Some(fp8) = object.get("fp8") {
             if *fp8 != fp8_descriptor(recipe.fp8()) {
                 return Err("FP8 descriptor differs from qualified launch ABI".into());
             }
         }
         if let Some(fp4) = object.get("fp4") {
-            if *fp4 != fp4_descriptor(recipe.fp4()) { return Err("FP4 descriptor differs from qualified launch ABI".into()); }
+            if *fp4 != fp4_descriptor(recipe.fp4()) {
+                return Err("FP4 descriptor differs from qualified launch ABI".into());
+            }
         }
         if let Some(bf16) = object.get("bf16") {
             if *bf16 != bf16_descriptor(recipe.bf16()) {
@@ -136,18 +193,25 @@ impl NativeCatalog {
             }
         }
         if let Some(routed) = object.get("routed") {
-            if *routed != routed_descriptor(recipe.routed()) { return Err("MMVQ/MoE descriptor differs from qualified ABI".into()); }
+            if *routed != routed_descriptor(recipe.routed()) {
+                return Err("MMVQ/MoE descriptor differs from qualified ABI".into());
+            }
         }
-        let cc = value["target_cc"].as_u64().and_then(|cc| u32::try_from(cc).ok())
+        let cc = value["target_cc"]
+            .as_u64()
+            .and_then(|cc| u32::try_from(cc).ok())
             .ok_or("invalid native catalogue target")?;
         // S3.1 still consumes a qualified Pascal host-launch recipe.
         // A future adapter must explicitly define its supported ranges and inventory.
-        if cc != contract::CC || value["min_cc"].as_u64() != Some(u64::from(cc))
+        if cc != contract::CC
+            || value["min_cc"].as_u64() != Some(u64::from(cc))
             || value["max_cc"].as_u64() != Some(u64::from(cc))
         {
             return Err("unsupported architecture for native launch recipe".into());
         }
-        let list = value["families"].as_array().ok_or("missing native family inventory")?;
+        let list = value["families"]
+            .as_array()
+            .ok_or("missing native family inventory")?;
         let required: BTreeSet<&str> = contract::FAMILIES.iter().copied().collect();
         let mut seen = BTreeSet::new();
         let mut families = Vec::new();
@@ -161,7 +225,11 @@ impl NativeCatalog {
         if seen != required {
             return Err("incomplete native family inventory; refusing static fallback".into());
         }
-        Ok(Self { target_cc: cc, families, recipe })
+        Ok(Self {
+            target_cc: cc,
+            families,
+            recipe,
+        })
     }
 
     /// Root must be canonical. Only an absent index enables the legacy adapter.
@@ -179,12 +247,17 @@ impl NativeCatalog {
     }
 
     pub(super) fn paths(root: &Path, family: &str) -> (PathBuf, PathBuf) {
-        (root.join(family).join("manifest.json"), root.join(family).join(format!("{family}.ptx")))
+        (
+            root.join(family).join("manifest.json"),
+            root.join(family).join(format!("{family}.ptx")),
+        )
     }
 
-    pub(super) fn read_package(&self, root: &Path, family: &str)
-        -> Result<(VerifiedArtifact, validation::NativeSymbols), String>
-    {
+    pub(super) fn read_package(
+        &self,
+        root: &Path,
+        family: &str,
+    ) -> Result<(VerifiedArtifact, validation::NativeSymbols), String> {
         if !self.families.iter().any(|name| name == family) {
             return Err(format!("family not declared by native catalogue: {family}"));
         }
@@ -205,7 +278,7 @@ impl NativeCatalog {
     }
 }
 
-fn routed_descriptor(recipe:RoutedRecipe)->Value {
+fn routed_descriptor(recipe: RoutedRecipe) -> Value {
     json!({
         "max_batch": recipe.max_batch,
         "quant_threads": recipe.quant_threads,
@@ -276,7 +349,9 @@ fn fp4_descriptor(recipe: Fp4Recipe) -> Value {
 
 fn verify_fp4_entries(recipe: Fp4Recipe, artifact: &VerifiedArtifact) -> Result<(), String> {
     for symbol in recipe.symbols() {
-        if !artifact.has_entry(symbol) { return Err(format!("native FP4 entry missing: {symbol}")); }
+        if !artifact.has_entry(symbol) {
+            return Err(format!("native FP4 entry missing: {symbol}"));
+        }
     }
     Ok(())
 }
@@ -327,9 +402,12 @@ mod tests {
         traversal["families"][0] = json!("../unary");
         assert!(NativeCatalog::parse(&traversal).is_err());
         for (field, value) in [
-            ("target_cc", json!(80)), ("max_cc", json!(120)),
-            ("min_cc", json!(60)), ("launch_recipe", json!("unknown")),
-            ("abi", json!("other-abi")), ("schema", json!("unknown")),
+            ("target_cc", json!(80)),
+            ("max_cc", json!(120)),
+            ("min_cc", json!(60)),
+            ("launch_recipe", json!("unknown")),
+            ("abi", json!("other-abi")),
+            ("schema", json!("unknown")),
         ] {
             let mut bad = index.clone();
             bad[field] = value;
@@ -339,15 +417,26 @@ mod tests {
 
     #[test]
     fn dkr_native_catalog_routed_recipe() {
-        let index=NativeCatalog::legacy().index();
-        assert_eq!(NativeCatalog::parse(&index).unwrap().recipe.routed(),S31_ROUTED);
-        let mut old=index.clone();
+        let index = NativeCatalog::legacy().index();
+        assert_eq!(
+            NativeCatalog::parse(&index).unwrap().recipe.routed(),
+            S31_ROUTED
+        );
+        let mut old = index.clone();
         old.as_object_mut().unwrap().remove("routed");
-        assert_eq!(NativeCatalog::parse(&old).unwrap().recipe.routed(),S31_ROUTED);
-        for (field,value) in [("max_batch",json!(16)),("gguf_shared_limit",json!(98304)),
-            ("simt_input",json!("bf16")),("gguf_abi",json!("other"))] {
-            let mut bad=index.clone(); bad["routed"][field]=value;
-            assert!(NativeCatalog::parse(&bad).is_err(),"{field}");
+        assert_eq!(
+            NativeCatalog::parse(&old).unwrap().recipe.routed(),
+            S31_ROUTED
+        );
+        for (field, value) in [
+            ("max_batch", json!(16)),
+            ("gguf_shared_limit", json!(98304)),
+            ("simt_input", json!("bf16")),
+            ("gguf_abi", json!("other")),
+        ] {
+            let mut bad = index.clone();
+            bad["routed"][field] = value;
+            assert!(NativeCatalog::parse(&bad).is_err(), "{field}");
         }
     }
 
@@ -356,9 +445,14 @@ mod tests {
         use sha2::{Digest, Sha256};
         let legacy = NativeCatalog::legacy();
         let index = legacy.index();
-        assert_eq!(NativeCatalog::parse(&index).unwrap().recipe.bf16(), S31_BF16);
+        assert_eq!(
+            NativeCatalog::parse(&index).unwrap().recipe.bf16(),
+            S31_BF16
+        );
         let mut old = index.clone();
-        for field in ["bf16", "fp4", "fp8"] { old.as_object_mut().unwrap().remove(field); }
+        for field in ["bf16", "fp4", "fp8"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
         assert_eq!(NativeCatalog::parse(&old).unwrap().recipe.bf16(), S31_BF16);
         for (field, replacement) in [
             ("matmul", json!("cublas-native-bf16")),
@@ -370,8 +464,13 @@ mod tests {
             assert!(NativeCatalog::parse(&bad).is_err(), "{field}");
         }
         let make = |symbols: &[&str]| {
-            let mut ptx = format!(".version 8.0\n.target sm_{}\n.address_size 64\n", legacy.target_cc);
-            for symbol in symbols { ptx += &format!(".visible .entry {symbol}() {{ ret; }}\n"); }
+            let mut ptx = format!(
+                ".version 8.0\n.target sm_{}\n.address_size 64\n",
+                legacy.target_cc
+            );
+            for symbol in symbols {
+                ptx += &format!(".visible .entry {symbol}() {{ ret; }}\n");
+            }
             let digest = format!("{:x}", Sha256::digest(ptx.as_bytes()));
             VerifiedArtifact::new(ptx, legacy.target_cc, &digest).unwrap()
         };
@@ -390,20 +489,29 @@ mod tests {
         old.as_object_mut().unwrap().remove("fp4");
         old.as_object_mut().unwrap().remove("fp8");
         assert_eq!(NativeCatalog::parse(&old).unwrap().recipe.fp4(), S31_FP4);
-        for (field, value) in [("auto_cc",json!(80)), ("tile_n",json!(8)), ("scalar",json!("other"))] {
+        for (field, value) in [
+            ("auto_cc", json!(80)),
+            ("tile_n", json!(8)),
+            ("scalar", json!("other")),
+        ] {
             let mut bad = index.clone();
             bad["fp4"][field] = value;
             assert!(NativeCatalog::parse(&bad).is_err(), "{field}");
         }
         let symbols: Vec<_> = S31_FP4.symbols().collect();
         let make = |symbols: &[&str]| {
-            let mut ptx = format!(".version 8.0\n.target sm_{}\n.address_size 64\n", legacy.target_cc);
-            for symbol in symbols { ptx += &format!(".visible .entry {symbol}() {{ ret; }}\n"); }
+            let mut ptx = format!(
+                ".version 8.0\n.target sm_{}\n.address_size 64\n",
+                legacy.target_cc
+            );
+            for symbol in symbols {
+                ptx += &format!(".visible .entry {symbol}() {{ ret; }}\n");
+            }
             let digest = format!("{:x}", Sha256::digest(ptx.as_bytes()));
             VerifiedArtifact::new(ptx, legacy.target_cc, &digest).unwrap()
         };
-        assert!(verify_fp4_entries(S31_FP4,&make(&symbols)).is_ok());
-        assert!(verify_fp4_entries(S31_FP4,&make(&symbols[..symbols.len()-1])).is_err());
+        assert!(verify_fp4_entries(S31_FP4, &make(&symbols)).is_ok());
+        assert!(verify_fp4_entries(S31_FP4, &make(&symbols[..symbols.len() - 1])).is_err());
     }
 
     #[test]
@@ -415,14 +523,21 @@ mod tests {
         let mut old = index.clone();
         old.as_object_mut().unwrap().remove("fp8");
         assert_eq!(NativeCatalog::parse(&old).unwrap().recipe.fp8(), S31_FP8);
-        for (field, replacement) in [("threads", json!(256)), ("simt_gemv", json!("other")),
-            ("groups", json!([1, 2, 3])), ("prefill_tokens", json!(8))] {
+        for (field, replacement) in [
+            ("threads", json!(256)),
+            ("simt_gemv", json!("other")),
+            ("groups", json!([1, 2, 3])),
+            ("prefill_tokens", json!(8)),
+        ] {
             let mut bad = index.clone();
             bad["fp8"][field] = replacement;
             assert!(NativeCatalog::parse(&bad).is_err(), "{field}");
         }
         let make_artifact = |symbols: &[&str]| {
-            let mut ptx = format!(".version 8.0\n.target sm_{}\n.address_size 64\n", legacy.target_cc);
+            let mut ptx = format!(
+                ".version 8.0\n.target sm_{}\n.address_size 64\n",
+                legacy.target_cc
+            );
             for symbol in symbols {
                 ptx += &format!(".visible .entry {symbol}() {{ ret; }}\n");
             }
@@ -437,14 +552,24 @@ mod tests {
     #[test]
     fn dkr_native_catalog_mmq_recipe() {
         let recipe = NativeRecipe::from_id(LEGACY_RECIPE).unwrap();
-        assert_eq!(NativeCatalog::parse(&NativeCatalog::legacy().index()).unwrap().recipe, recipe);
+        assert_eq!(
+            NativeCatalog::parse(&NativeCatalog::legacy().index())
+                .unwrap()
+                .recipe,
+            recipe
+        );
         assert!(NativeRecipe::from_id("unknown").is_err());
         for codec in contract::MMVQ_CODECS {
             for rows in [1, 64, 65, 129] {
                 for batch in [1, 9, 64, 65, 1024] {
                     let old = contract::mmq_tile(codec, rows, batch, 49152).unwrap();
-                    let plan = recipe.mmq_geometry(codec, rows, batch, 1024, 32, 65536).unwrap();
-                    assert_eq!(plan.matrix_key, format!("{}:{}", old.x, u8::from(old.checked)));
+                    let plan = recipe
+                        .mmq_geometry(codec, rows, batch, 1024, 32, 65536)
+                        .unwrap();
+                    assert_eq!(
+                        plan.matrix_key,
+                        format!("{}:{}", old.x, u8::from(old.checked))
+                    );
                     assert_eq!(plan.matrix_grid, old.grid);
                     assert_eq!(plan.matrix_shared, old.shared);
                     assert_eq!(plan.quant_grid, (batch, 2, 1));
@@ -456,7 +581,9 @@ mod tests {
         assert!(recipe.mmq_geometry("q4_0", 64, 9, 1024, 16, 49152).is_err());
         assert!(recipe.mmq_geometry("q4_0", 64, 9, 1024, 32, 1).is_err());
         assert!(recipe.mmq_geometry("q4_0", 64, 9, 0, 32, 49152).is_err());
-        assert!(recipe.mmq_geometry("unknown", 64, 9, 1024, 32, 49152).is_err());
+        assert!(recipe
+            .mmq_geometry("unknown", 64, 9, 1024, 32, 49152)
+            .is_err());
     }
 
     #[test]
@@ -464,7 +591,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("candle-dkr-index-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         struct Cleanup(PathBuf);
-        impl Drop for Cleanup { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
         let _cleanup = Cleanup(root.clone());
         let root = root.canonicalize().unwrap();
         let legacy = NativeCatalog::load(&root).unwrap();

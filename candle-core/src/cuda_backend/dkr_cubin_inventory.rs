@@ -27,7 +27,9 @@ pub(super) fn validate_inventory(
         if row["target_cc"].as_u64() != Some(u64::from(target_cc))
             || row["ptxas_version"].as_str() != Some(version)
         {
-            return Err(format!("CUBIN {family} target/toolchain provenance mismatch"));
+            return Err(format!(
+                "CUBIN {family} target/toolchain provenance mismatch"
+            ));
         }
     }
     Ok(())

@@ -1,15 +1,13 @@
 //! ARCH-E6: local-only native Candle CUDA backend bridge, explicit opt-in.
 //! This is NOT integrated into QMatMul or model forward. The borrowed A16 input
 //! remains FP16; W4A8 quantization is performed by Candle's CUDA Q8_1 kernel.
-use super::nvfp4_format::{
-    checked_launch_shape, validate_modelopt_payload, Nvfp4LaunchShape,
-};
+use super::fp4_recipe::{Fp4Launch, Fp4Recipe};
+use super::nvfp4_format::{checked_launch_shape, validate_modelopt_payload, Nvfp4LaunchShape};
 use crate::cuda_backend::{
     cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg},
     WrapErr,
 };
 use crate::{CudaDevice, Result};
-use super::fp4_recipe::{Fp4Recipe, Fp4Launch};
 use half::f16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,8 +77,13 @@ impl Nvfp4Native {
     ) -> Result<CudaSlice<f32>> {
         let shape = self.check_batch(input, batch)?;
         let out = self.device.alloc_zeros::<f32>(shape.output_elements)?;
-        let plan = self.recipe.scalar_plan(shape.output_elements).map_err(recipe_error)?;
-        let func = self.device.get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
+        let plan = self
+            .recipe
+            .scalar_plan(shape.output_elements)
+            .map_err(recipe_error)?;
+        let func = self
+            .device
+            .get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
         let cfg = launch_config(plan);
         let ni = self.n as i32;
         let ki = self.k as i32;
@@ -105,8 +108,13 @@ impl Nvfp4Native {
     ) -> Result<CudaSlice<u8>> {
         let shape = self.check_batch(input, batch)?;
         let f32buf = self.device.alloc_zeros::<f32>(shape.input_elements)?;
-        let plan = self.recipe.cast_plan(shape.input_elements).map_err(recipe_error)?;
-        let func = self.device.get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
+        let plan = self
+            .recipe
+            .cast_plan(shape.input_elements)
+            .map_err(recipe_error)?;
+        let func = self
+            .device
+            .get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
         let total = shape.input_elements as i32;
         let cfg = launch_config(plan);
         let mut b = func.builder();
@@ -117,8 +125,13 @@ impl Nvfp4Native {
         func.record_submission();
         let padded = shape.padded_k;
         let q8 = self.device.alloc_zeros::<u8>(shape.q8_bytes)?;
-        let plan = self.recipe.quant_plan(padded, batch).map_err(recipe_error)?;
-        let qfunc = self.device.get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
+        let plan = self
+            .recipe
+            .quant_plan(padded, batch)
+            .map_err(recipe_error)?;
+        let qfunc = self
+            .device
+            .get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
         let qc = launch_config(plan);
         let ki = self.k as i32;
         let pi = padded as i32;
@@ -149,9 +162,14 @@ impl Nvfp4Native {
             W4A8Variant::Tiled4x8 => true,
             W4A8Variant::Reference => false,
         };
-        let plan = self.recipe.native_matrix(cc, tiled, self.n, batch).map_err(recipe_error)?;
+        let plan = self
+            .recipe
+            .native_matrix(cc, tiled, self.n, batch)
+            .map_err(recipe_error)?;
         let out = self.device.alloc_zeros::<f32>(shape.output_elements)?;
-        let func = self.device.get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
+        let func = self
+            .device
+            .get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
         let cfg = launch_config(plan);
         let ki = self.k as i32;
         let ni = self.n as i32;
@@ -184,7 +202,13 @@ impl Nvfp4Native {
     }
 }
 
-fn recipe_error(e: &'static str) -> crate::Error { crate::Error::Msg(e.into()) }
+fn recipe_error(e: &'static str) -> crate::Error {
+    crate::Error::Msg(e.into())
+}
 fn launch_config(plan: Fp4Launch) -> LaunchConfig {
-    LaunchConfig { grid_dim: plan.grid, block_dim: plan.block, shared_mem_bytes: 0 }
+    LaunchConfig {
+        grid_dim: plan.grid,
+        block_dim: plan.block,
+        shared_mem_bytes: 0,
+    }
 }

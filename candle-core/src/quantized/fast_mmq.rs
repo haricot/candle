@@ -253,8 +253,8 @@ fn get_device_info(dev: &CudaDevice) -> DeviceInfo {
 #[cfg(feature = "cuda-dkr-catalog")]
 mod external {
     use super::*;
-    use cudarc::driver::{LaunchConfig, PushKernelArg};
     use crate::cuda_backend::WrapErr;
+    use cudarc::driver::{LaunchConfig, PushKernelArg};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Key {
@@ -284,66 +284,159 @@ mod external {
         let stream = dev.cuda_stream();
         let context = stream.context();
         let cu = context.cu_device();
-        let limit = unsafe { result::device::get_attribute(cu,
-            sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK) }.w()?;
-        let warp = unsafe { result::device::get_attribute(cu,
-            sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE) }.w()?;
+        let limit = unsafe {
+            result::device::get_attribute(
+                cu,
+                sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
+            )
+        }
+        .w()?;
+        let warp = unsafe {
+            result::device::get_attribute(
+                cu,
+                sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE,
+            )
+        }
+        .w()?;
         let codec = match key.dtype {
-            GgmlDType::Q4_0 => "q4_0", GgmlDType::Q4_1 => "q4_1",
-            GgmlDType::Q5_0 => "q5_0", GgmlDType::Q5_1 => "q5_1", GgmlDType::Q8_0 => "q8_0",
-            GgmlDType::Q2K => "q2_k", GgmlDType::Q3K => "q3_k", GgmlDType::Q4K => "q4_k",
-            GgmlDType::Q5K => "q5_k", GgmlDType::Q6K => "q6_k",
+            GgmlDType::Q4_0 => "q4_0",
+            GgmlDType::Q4_1 => "q4_1",
+            GgmlDType::Q5_0 => "q5_0",
+            GgmlDType::Q5_1 => "q5_1",
+            GgmlDType::Q8_0 => "q8_0",
+            GgmlDType::Q2K => "q2_k",
+            GgmlDType::Q3K => "q3_k",
+            GgmlDType::Q4K => "q4_k",
+            GgmlDType::Q5K => "q5_k",
+            GgmlDType::Q6K => "q6_k",
             _ => crate::bail!("unsupported MMQ format"),
         };
-        let layout = match ds_layout_for(key.dtype) { DsLayout::D4 => "D4", DsLayout::DS4 => "DS4", DsLayout::D2S6 => "D2S6" };
-        let (matrix_key, qcfg, mcfg) = dev.dkr_mmq_configs(codec, key.rows as u32,
-            key.batch as u32, key.padded as u32, warp, limit)?;
+        let layout = match ds_layout_for(key.dtype) {
+            DsLayout::D4 => "D4",
+            DsLayout::DS4 => "DS4",
+            DsLayout::D2S6 => "D2S6",
+        };
+        let (matrix_key, qcfg, mcfg) = dev.dkr_mmq_configs(
+            codec,
+            key.rows as u32,
+            key.batch as u32,
+            key.padded as u32,
+            warp,
+            limit,
+        )?;
         let quant = dev.dkr_mmq_func("mmq_quantize", layout)?;
         let mat = dev.dkr_mmq_func(&format!("mmq_instance_{codec}"), &matrix_key)?;
-        Ok(Plan { quant, mat, qcfg, mcfg })
+        Ok(Plan {
+            quant,
+            mat,
+            qcfg,
+            mcfg,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn launch(dev: &CudaDevice, dtype: GgmlDType, k: usize, padded: usize,
-        rows: usize, batch: usize, rhs: u64, scratch: u64, weight: u64, output: u64) -> Result<()> {
+    pub(super) fn launch(
+        dev: &CudaDevice,
+        dtype: GgmlDType,
+        k: usize,
+        padded: usize,
+        rows: usize,
+        batch: usize,
+        rhs: u64,
+        scratch: u64,
+        weight: u64,
+        output: u64,
+    ) -> Result<()> {
         // Kernel indexes include signed int products. Constrain the native ABI
         // conservatively before any GPU launch (large shapes stay unsupported).
-        if [k,padded,rows,batch].iter().any(|&v| v == 0 || v > i32::MAX as usize)
+        if [k, padded, rows, batch]
+            .iter()
+            .any(|&v| v == 0 || v > i32::MAX as usize)
             || padded.div_ceil(512) > 65535
-            || rows.checked_mul(batch).is_none_or(|n| n > i32::MAX as usize)
+            || rows
+                .checked_mul(batch)
+                .is_none_or(|n| n > i32::MAX as usize)
             || rows.checked_mul(k).is_none_or(|n| n > i32::MAX as usize)
-            || padded.checked_mul(batch).is_none_or(|n| n > i32::MAX as usize)
-        { crate::bail!("DKR MMQ geometry exceeds native ABI"); }
-        let key = Key { device:dev.id(), dtype,k,padded,rows,batch };
+            || padded
+                .checked_mul(batch)
+                .is_none_or(|n| n > i32::MAX as usize)
+        {
+            crate::bail!("DKR MMQ geometry exceeds native ABI");
+        }
+        let key = Key {
+            device: dev.id(),
+            dtype,
+            k,
+            padded,
+            rows,
+            batch,
+        };
         PLANS.with(|slot| -> Result<()> {
-            slot.borrow_mut().with_plan_for(dkr_kernel_registry::NATIVE_ABI,"fast_mmq",key, || prepare(dev,key), |p| {
-            let stream = dev.cuda_stream();
-            let null = 0u64;
-            let zero64 = 0i64;
-            let k64 = k as i64;
-            let padded64 = padded as i64;
-            let batch32 = batch as i32;
-            let one = 1i32;
-            let zero = 0i32;
-            let mut q = stream.launch_builder(&p.quant);
-            // Original quantize_mmq_q8_1 native ABI (five i64, two i32).
-            q.arg(&rhs).arg(&null).arg(&scratch).arg(&k64).arg(&k64)
-                .arg(&zero64).arg(&zero64).arg(&padded64).arg(&batch32).arg(&one);
-            unsafe { q.launch(p.qcfg.clone()).w()?; }
-            p.quant.record_submission();
-            let k32 = k as i32;
-            let rows32 = rows as i32;
-            let stride = (k / qk_for(dtype)) as i32;
-            let mut m = stream.launch_builder(&p.mat);
-            // Exact original dense MMQ ABI; no MoE ids, no Stream-K/fixup.
-            m.arg(&weight).arg(&scratch).arg(&null).arg(&null).arg(&output).arg(&null)
-                .arg(&k32).arg(&rows32).arg(&batch32).arg(&stride).arg(&batch32).arg(&rows32)
-                .arg(&one).arg(&one).arg(&zero).arg(&zero).arg(&zero)
-                .arg(&one).arg(&one).arg(&zero).arg(&zero).arg(&zero).arg(&batch32);
-            unsafe { m.launch(p.mcfg.clone()).w()?; }
-            p.mat.record_submission();
-            Ok(())
-            })
+            slot.borrow_mut().with_plan_for(
+                dkr_kernel_registry::NATIVE_ABI,
+                "fast_mmq",
+                key,
+                || prepare(dev, key),
+                |p| {
+                    let stream = dev.cuda_stream();
+                    let null = 0u64;
+                    let zero64 = 0i64;
+                    let k64 = k as i64;
+                    let padded64 = padded as i64;
+                    let batch32 = batch as i32;
+                    let one = 1i32;
+                    let zero = 0i32;
+                    let mut q = stream.launch_builder(&p.quant);
+                    // Original quantize_mmq_q8_1 native ABI (five i64, two i32).
+                    q.arg(&rhs)
+                        .arg(&null)
+                        .arg(&scratch)
+                        .arg(&k64)
+                        .arg(&k64)
+                        .arg(&zero64)
+                        .arg(&zero64)
+                        .arg(&padded64)
+                        .arg(&batch32)
+                        .arg(&one);
+                    unsafe {
+                        q.launch(p.qcfg.clone()).w()?;
+                    }
+                    p.quant.record_submission();
+                    let k32 = k as i32;
+                    let rows32 = rows as i32;
+                    let stride = (k / qk_for(dtype)) as i32;
+                    let mut m = stream.launch_builder(&p.mat);
+                    // Exact original dense MMQ ABI; no MoE ids, no Stream-K/fixup.
+                    m.arg(&weight)
+                        .arg(&scratch)
+                        .arg(&null)
+                        .arg(&null)
+                        .arg(&output)
+                        .arg(&null)
+                        .arg(&k32)
+                        .arg(&rows32)
+                        .arg(&batch32)
+                        .arg(&stride)
+                        .arg(&batch32)
+                        .arg(&rows32)
+                        .arg(&one)
+                        .arg(&one)
+                        .arg(&zero)
+                        .arg(&zero)
+                        .arg(&zero)
+                        .arg(&one)
+                        .arg(&one)
+                        .arg(&zero)
+                        .arg(&zero)
+                        .arg(&zero)
+                        .arg(&batch32);
+                    unsafe {
+                        m.launch(p.mcfg.clone()).w()?;
+                    }
+                    p.mat.record_submission();
+                    Ok(())
+                },
+            )
         })
     }
 }

@@ -164,39 +164,66 @@ fn plain_launcher_f32(dtype: GgmlDType) -> Option<PlainLauncher> {
 #[cfg(feature = "cuda-dkr-catalog")]
 #[allow(clippy::too_many_arguments)]
 fn try_dkr_launch(
-    dev: &CudaDevice, dtype: GgmlDType, input_dtype: DType,
-    rhs: u64, scratch: u64, weight: u64, output: u64,
-    k: usize, k_padded: usize, nrows: usize, batch: usize,
-    stride_col_y: i32, stride_col_dst: i32,
+    dev: &CudaDevice,
+    dtype: GgmlDType,
+    input_dtype: DType,
+    rhs: u64,
+    scratch: u64,
+    weight: u64,
+    output: u64,
+    k: usize,
+    k_padded: usize,
+    nrows: usize,
+    batch: usize,
+    stride_col_y: i32,
+    stride_col_dst: i32,
 ) -> Result<bool> {
-    use cudarc::driver::PushKernelArg;
     use crate::cuda_backend::WrapErr;
+    use cudarc::driver::PushKernelArg;
     let codec = match dtype {
-        GgmlDType::Q4_0 => "q4_0", GgmlDType::Q4_1 => "q4_1",
-        GgmlDType::Q5_0 => "q5_0", GgmlDType::Q5_1 => "q5_1",
-        GgmlDType::Q8_0 => "q8_0", GgmlDType::Q2K => "q2_k",
-        GgmlDType::Q3K => "q3_k", GgmlDType::Q4K => "q4_k",
-        GgmlDType::Q5K => "q5_k", GgmlDType::Q6K => "q6_k",
+        GgmlDType::Q4_0 => "q4_0",
+        GgmlDType::Q4_1 => "q4_1",
+        GgmlDType::Q5_0 => "q5_0",
+        GgmlDType::Q5_1 => "q5_1",
+        GgmlDType::Q8_0 => "q8_0",
+        GgmlDType::Q2K => "q2_k",
+        GgmlDType::Q3K => "q3_k",
+        GgmlDType::Q4K => "q4_k",
+        GgmlDType::Q5K => "q5_k",
+        GgmlDType::Q6K => "q6_k",
         _ => return Ok(false),
     };
     let tag = match input_dtype {
-        DType::BF16 => "bf16", DType::F16 => "f16", DType::F32 => "f32",
+        DType::BF16 => "bf16",
+        DType::F16 => "f16",
+        DType::F32 => "f32",
         _ => return Ok(false),
     };
-    let Some((quant,mat,qcfg,mcfg))=dev.dkr_mmvq_plan(codec,tag,k,k_padded,nrows,batch)? else {
+    let Some((quant, mat, qcfg, mcfg)) =
+        dev.dkr_mmvq_plan(codec, tag, k, k_padded, nrows, batch)?
+    else {
         return Ok(false);
     };
-    let k_i32=k as i32;
-    let padded_i32=k_padded as i32;
-    let rows_i32=nrows as i32;
+    let k_i32 = k as i32;
+    let padded_i32 = k_padded as i32;
+    let rows_i32 = nrows as i32;
     let mut q = quant.builder();
     q.arg(&rhs).arg(&scratch).arg(&k_i32).arg(&padded_i32);
-    unsafe { q.launch(qcfg).w()?; }
+    unsafe {
+        q.launch(qcfg).w()?;
+    }
     quant.record_submission();
     let mut m = mat.builder();
-    m.arg(&weight).arg(&scratch).arg(&output).arg(&k_i32).arg(&rows_i32)
-        .arg(&stride_col_y).arg(&stride_col_dst);
-    unsafe { m.launch(mcfg).w()?; }
+    m.arg(&weight)
+        .arg(&scratch)
+        .arg(&output)
+        .arg(&k_i32)
+        .arg(&rows_i32)
+        .arg(&stride_col_y)
+        .arg(&stride_col_dst);
+    unsafe {
+        m.launch(mcfg).w()?;
+    }
     mat.record_submission();
     Ok(true)
 }
@@ -236,9 +263,9 @@ pub fn try_fwd(
     }
     let dev = qstorage.device();
     #[cfg(feature = "cuda-dkr-catalog")]
-    let max_batch=dev.dkr_mmvq_max_batch().unwrap_or(MMVQ_MAX_BATCH);
+    let max_batch = dev.dkr_mmvq_max_batch().unwrap_or(MMVQ_MAX_BATCH);
     #[cfg(not(feature = "cuda-dkr-catalog"))]
-    let max_batch=MMVQ_MAX_BATCH;
+    let max_batch = MMVQ_MAX_BATCH;
     if b_size == 0 || b_size > max_batch {
         return Ok(None);
     }
@@ -250,16 +277,17 @@ pub fn try_fwd(
 
     #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
     let stream_ptr = dev.cuda_stream().cu_stream() as *mut std::ffi::c_void;
-    let static_workspace=|| {
-        let padded=pad(k,MATRIX_ROW_PADDING);
-        let blocks=padded/Q8_1_BLOCK_SIZE;
-        (padded,blocks,b_size*blocks*Q8_1_TYPE_SIZE)
+    let static_workspace = || {
+        let padded = pad(k, MATRIX_ROW_PADDING);
+        let blocks = padded / Q8_1_BLOCK_SIZE;
+        (padded, blocks, b_size * blocks * Q8_1_TYPE_SIZE)
     };
     #[cfg(feature = "cuda-dkr-catalog")]
-    let (k_padded,num_blocks_per_row,scratch_bytes)=dev.dkr_mmvq_workspace(k,nrows,b_size)?
+    let (k_padded, num_blocks_per_row, scratch_bytes) = dev
+        .dkr_mmvq_workspace(k, nrows, b_size)?
         .unwrap_or_else(static_workspace);
     #[cfg(not(feature = "cuda-dkr-catalog"))]
-    let (k_padded,num_blocks_per_row,scratch_bytes)=static_workspace();
+    let (k_padded, num_blocks_per_row, scratch_bytes) = static_workspace();
 
     let (scratch_ptr, _workspace_guard) = workspace_ensure(dev, scratch_bytes)?;
     let scratch_ptr = scratch_ptr as *mut std::ffi::c_void;
@@ -285,9 +313,21 @@ pub fn try_fwd(
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
             #[cfg(feature = "cuda-dkr-catalog")]
-            let launched = try_dkr_launch(dev, w_dtype, input_dtype,
-                rhs_ptr as u64, scratch_ptr as u64, weight_ptr as u64, out_ptr as u64,
-                k, k_padded, nrows, b_size, stride_col_y, stride_col_dst)?;
+            let launched = try_dkr_launch(
+                dev,
+                w_dtype,
+                input_dtype,
+                rhs_ptr as u64,
+                scratch_ptr as u64,
+                weight_ptr as u64,
+                out_ptr as u64,
+                k,
+                k_padded,
+                nrows,
+                b_size,
+                stride_col_y,
+                stride_col_dst,
+            )?;
             #[cfg(not(feature = "cuda-dkr-catalog"))]
             let launched = false;
             #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
@@ -297,29 +337,37 @@ pub fn try_fwd(
             #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
             if !launched {
                 #[cfg(feature = "cuda-dkr-catalog")]
-                dkr_kernel_registry::telemetry::handle(dkr_kernel_registry::NATIVE_ABI,"fast_mmvq","static_ffi","",0).record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+                dkr_kernel_registry::telemetry::handle(
+                    dkr_kernel_registry::NATIVE_ABI,
+                    "fast_mmvq",
+                    "static_ffi",
+                    "",
+                    0,
+                )
+                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
                 unsafe {
-                ffi::launch_mmvq_gguf_quantize_q8_1_bf16(
-                    rhs_ptr,
-                    scratch_ptr,
-                    k as i32,
-                    k_padded as i32,
-                    b_size as i32,
-                    stream_ptr,
-                );
-                let launcher = plain_launcher_bf16(w_dtype).unwrap();
-                launcher(
-                    weight_ptr,
-                    scratch_ptr as *const std::ffi::c_void,
-                    out_ptr,
-                    k as i32,
-                    nrows as i32,
-                    stride_col_y,
-                    stride_col_dst,
-                    b_size as i32,
-                    stream_ptr,
-                );
-            } }
+                    ffi::launch_mmvq_gguf_quantize_q8_1_bf16(
+                        rhs_ptr,
+                        scratch_ptr,
+                        k as i32,
+                        k_padded as i32,
+                        b_size as i32,
+                        stream_ptr,
+                    );
+                    let launcher = plain_launcher_bf16(w_dtype).unwrap();
+                    launcher(
+                        weight_ptr,
+                        scratch_ptr as *const std::ffi::c_void,
+                        out_ptr,
+                        k as i32,
+                        nrows as i32,
+                        stride_col_y,
+                        stride_col_dst,
+                        b_size as i32,
+                        stream_ptr,
+                    );
+                }
+            }
 
             drop(rhs_guard);
             drop(out_guard);
@@ -337,9 +385,21 @@ pub fn try_fwd(
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
             #[cfg(feature = "cuda-dkr-catalog")]
-            let launched = try_dkr_launch(dev, w_dtype, input_dtype,
-                rhs_ptr as u64, scratch_ptr as u64, weight_ptr as u64, out_ptr as u64,
-                k, k_padded, nrows, b_size, stride_col_y, stride_col_dst)?;
+            let launched = try_dkr_launch(
+                dev,
+                w_dtype,
+                input_dtype,
+                rhs_ptr as u64,
+                scratch_ptr as u64,
+                weight_ptr as u64,
+                out_ptr as u64,
+                k,
+                k_padded,
+                nrows,
+                b_size,
+                stride_col_y,
+                stride_col_dst,
+            )?;
             #[cfg(not(feature = "cuda-dkr-catalog"))]
             let launched = false;
             #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
@@ -349,29 +409,37 @@ pub fn try_fwd(
             #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
             if !launched {
                 #[cfg(feature = "cuda-dkr-catalog")]
-                dkr_kernel_registry::telemetry::handle(dkr_kernel_registry::NATIVE_ABI,"fast_mmvq","static_ffi","",0).record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+                dkr_kernel_registry::telemetry::handle(
+                    dkr_kernel_registry::NATIVE_ABI,
+                    "fast_mmvq",
+                    "static_ffi",
+                    "",
+                    0,
+                )
+                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
                 unsafe {
-                ffi::launch_mmvq_gguf_quantize_q8_1_f16(
-                    rhs_ptr,
-                    scratch_ptr,
-                    k as i32,
-                    k_padded as i32,
-                    b_size as i32,
-                    stream_ptr,
-                );
-                let launcher = plain_launcher_f16(w_dtype).unwrap();
-                launcher(
-                    weight_ptr,
-                    scratch_ptr as *const std::ffi::c_void,
-                    out_ptr,
-                    k as i32,
-                    nrows as i32,
-                    stride_col_y,
-                    stride_col_dst,
-                    b_size as i32,
-                    stream_ptr,
-                );
-            } }
+                    ffi::launch_mmvq_gguf_quantize_q8_1_f16(
+                        rhs_ptr,
+                        scratch_ptr,
+                        k as i32,
+                        k_padded as i32,
+                        b_size as i32,
+                        stream_ptr,
+                    );
+                    let launcher = plain_launcher_f16(w_dtype).unwrap();
+                    launcher(
+                        weight_ptr,
+                        scratch_ptr as *const std::ffi::c_void,
+                        out_ptr,
+                        k as i32,
+                        nrows as i32,
+                        stride_col_y,
+                        stride_col_dst,
+                        b_size as i32,
+                        stream_ptr,
+                    );
+                }
+            }
 
             drop(rhs_guard);
             drop(out_guard);
@@ -389,9 +457,21 @@ pub fn try_fwd(
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
             #[cfg(feature = "cuda-dkr-catalog")]
-            let launched = try_dkr_launch(dev, w_dtype, input_dtype,
-                rhs_ptr as u64, scratch_ptr as u64, weight_ptr as u64, out_ptr as u64,
-                k, k_padded, nrows, b_size, stride_col_y, stride_col_dst)?;
+            let launched = try_dkr_launch(
+                dev,
+                w_dtype,
+                input_dtype,
+                rhs_ptr as u64,
+                scratch_ptr as u64,
+                weight_ptr as u64,
+                out_ptr as u64,
+                k,
+                k_padded,
+                nrows,
+                b_size,
+                stride_col_y,
+                stride_col_dst,
+            )?;
             #[cfg(not(feature = "cuda-dkr-catalog"))]
             let launched = false;
             #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
@@ -401,29 +481,37 @@ pub fn try_fwd(
             #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
             if !launched {
                 #[cfg(feature = "cuda-dkr-catalog")]
-                dkr_kernel_registry::telemetry::handle(dkr_kernel_registry::NATIVE_ABI,"fast_mmvq","static_ffi","",0).record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+                dkr_kernel_registry::telemetry::handle(
+                    dkr_kernel_registry::NATIVE_ABI,
+                    "fast_mmvq",
+                    "static_ffi",
+                    "",
+                    0,
+                )
+                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
                 unsafe {
-                ffi::launch_mmvq_gguf_quantize_q8_1_f32(
-                    rhs_ptr,
-                    scratch_ptr,
-                    k as i32,
-                    k_padded as i32,
-                    b_size as i32,
-                    stream_ptr,
-                );
-                let launcher = plain_launcher_f32(w_dtype).unwrap();
-                launcher(
-                    weight_ptr,
-                    scratch_ptr as *const std::ffi::c_void,
-                    out_ptr,
-                    k as i32,
-                    nrows as i32,
-                    stride_col_y,
-                    stride_col_dst,
-                    b_size as i32,
-                    stream_ptr,
-                );
-            } }
+                    ffi::launch_mmvq_gguf_quantize_q8_1_f32(
+                        rhs_ptr,
+                        scratch_ptr,
+                        k as i32,
+                        k_padded as i32,
+                        b_size as i32,
+                        stream_ptr,
+                    );
+                    let launcher = plain_launcher_f32(w_dtype).unwrap();
+                    launcher(
+                        weight_ptr,
+                        scratch_ptr as *const std::ffi::c_void,
+                        out_ptr,
+                        k as i32,
+                        nrows as i32,
+                        stride_col_y,
+                        stride_col_dst,
+                        b_size as i32,
+                        stream_ptr,
+                    );
+                }
+            }
 
             drop(rhs_guard);
             drop(out_guard);

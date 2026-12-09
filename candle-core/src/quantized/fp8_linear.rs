@@ -4,7 +4,7 @@
 //! A single instance holds ONE weight representation. DP4A is explicit research
 //! only, never selected in the generic Auto dispatch.
 use super::fp8_dispatch::{Fp8Backend, Fp8DispatchEntry};
-use super::fp8_recipe::{Fp8Recipe, Fp8Launch};
+use super::fp8_recipe::{Fp8Launch, Fp8Recipe};
 use crate::cuda_backend::{
     cudarc::driver::{CudaSlice, LaunchConfig, PushKernelArg},
     WrapErr,
@@ -445,7 +445,11 @@ impl CustomOp2 for ExpandedF16Op<'_> {
 }
 
 fn launch_config(plan: Fp8Launch) -> LaunchConfig {
-    LaunchConfig { grid_dim: plan.grid, block_dim: plan.block, shared_mem_bytes: 0 }
+    LaunchConfig {
+        grid_dim: plan.grid,
+        block_dim: plan.block,
+        shared_mem_bytes: 0,
+    }
 }
 
 struct ForwardOp<'a> {
@@ -489,9 +493,13 @@ impl CustomOp1 for ForwardOp<'_> {
                 let grp = *group as i32;
                 let quant = op.device.alloc_zeros::<i8>(m * op.k)?;
                 let act_scales = op.device.alloc_zeros::<f32>(m * (op.k / *group))?;
-                let qplan = op.recipe.activation(m, op.k, *group)
+                let qplan = op
+                    .recipe
+                    .activation(m, op.k, *group)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
-                let quant_func = op.device.get_or_load_func(qplan.symbol, &candle_kernels::QUANTIZED)?;
+                let quant_func = op
+                    .device
+                    .get_or_load_func(qplan.symbol, &candle_kernels::QUANTIZED)?;
                 let qcfg = launch_config(qplan);
                 let mut qb = quant_func.builder();
                 qb.arg(inp);
@@ -502,9 +510,13 @@ impl CustomOp1 for ForwardOp<'_> {
                 qb.arg(&grp);
                 unsafe { qb.launch(qcfg) }.w()?;
                 quant_func.record_submission();
-                let plan = op.recipe.matrix(true, m, op.n)
+                let plan = op
+                    .recipe
+                    .matrix(true, m, op.n)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
-                let func = op.device.get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
+                let func = op
+                    .device
+                    .get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
                 let cfg = launch_config(plan);
                 let mut b = func.builder();
                 b.arg(weights);
@@ -520,9 +532,13 @@ impl CustomOp1 for ForwardOp<'_> {
                 func.record_submission();
             }
             ResidentWeights::Fp8 { weights, scales } => {
-                let plan = op.recipe.matrix(false, m, op.n)
+                let plan = op
+                    .recipe
+                    .matrix(false, m, op.n)
                     .map_err(|e| crate::Error::Msg(e.into()))?;
-                let func = op.device.get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
+                let func = op
+                    .device
+                    .get_or_load_func(plan.symbol, &candle_kernels::QUANTIZED)?;
                 let bn = op.block_n as i32;
                 let bk = op.block_k as i32;
                 let cfg = launch_config(plan);

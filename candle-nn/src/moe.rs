@@ -5,15 +5,27 @@ pub mod cutile;
 mod dkr_moe;
 #[cfg(test)]
 mod wmma_benchmark;
-#[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
-mod wmma_ptx;
-#[cfg(all(test, feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+#[cfg(all(
+    test,
+    feature = "cuda",
+    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
+))]
 mod wmma_gguf_ptx;
-#[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+#[cfg(all(
+    feature = "cuda",
+    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
+))]
+mod wmma_ptx;
+#[cfg(all(
+    feature = "cuda",
+    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
+))]
 const DENSE_WMMA_PILOT: &str = "CANDLE_MOE_DENSE_WMMA";
 
-
-#[cfg(all(feature = "cuda", any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")))]
+#[cfg(all(
+    feature = "cuda",
+    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
+))]
 use candle::cuda_backend::kernels::{
     ffi,
     moe_selection::{compiled_moe_backend, MoeBackend},
@@ -115,7 +127,14 @@ pub fn moe_gemm(
         use core::ffi::c_void;
 
         #[cfg(feature = "cuda-dkr-catalog")]
-        candle::cuda_backend::dkr_telemetry::handle("candle.native.ptx.v1","moe_simt_f16","static_ffi","",0).record(candle::cuda_backend::dkr_telemetry::Event::FallbackSelected);
+        candle::cuda_backend::dkr_telemetry::handle(
+            "candle.native.ptx.v1",
+            "moe_simt_f16",
+            "static_ffi",
+            "",
+            0,
+        )
+        .record(candle::cuda_backend::dkr_telemetry::Event::FallbackSelected);
         let backend = compiled_moe_backend(data_type).ok_or_else(|| {
             candle::Error::Msg(format!(
                 "no unquantized CUDA MoE backend for dtype id {data_type}"
@@ -126,24 +145,26 @@ pub fn moe_gemm(
             match backend {
                 MoeBackend::SimtF16 => {
                     let status = ffi::moe_gemm_simt_f16(
-                    input.device_ptr(input.stream()).0 as *const c_void,
-                    weights.device_ptr(weights.stream()).0 as *const c_void,
-                    sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
-                    experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
-                    topk_weights_ptr,
-                    output.device_ptr(output.stream()).0 as *mut c_void,
-                    expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32,
-                    expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32,
-                    num_experts as i32,
-                    topk as i32,
-                    size_m as i32,
-                    size_n as i32,
-                    size_k as i32,
-                    is_prefill,
-                    stream,
+                        input.device_ptr(input.stream()).0 as *const c_void,
+                        weights.device_ptr(weights.stream()).0 as *const c_void,
+                        sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
+                        experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
+                        topk_weights_ptr,
+                        output.device_ptr(output.stream()).0 as *mut c_void,
+                        expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32,
+                        expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32,
+                        num_experts as i32,
+                        topk as i32,
+                        size_m as i32,
+                        size_n as i32,
+                        size_k as i32,
+                        is_prefill,
+                        stream,
                     );
                     if status != 0 {
-                        candle::bail!("legacy SIMT MoE CUDA submission failed (cudaError_t={status})");
+                        candle::bail!(
+                            "legacy SIMT MoE CUDA submission failed (cudaError_t={status})"
+                        );
                     }
                 }
                 MoeBackend::Wmma => ffi::moe_gemm_wmma(
@@ -180,8 +201,19 @@ pub fn moe_gemm(
     }
 
     #[cfg(feature = "cuda-dkr-catalog")]
-    if input.device().as_cuda_device()?.dkr_moe_admit(false,input.dtype())? {
-        return dkr_moe::simt(input, weights, topk_weights, sorted_token_ids, experts_ids, topk);
+    if input
+        .device()
+        .as_cuda_device()?
+        .dkr_moe_admit(false, input.dtype())?
+    {
+        return dkr_moe::simt(
+            input,
+            weights,
+            topk_weights,
+            sorted_token_ids,
+            experts_ids,
+            topk,
+        );
     }
     #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
     {
@@ -193,15 +225,30 @@ pub fn moe_gemm(
         // U2 promotion gate: once the physical parity/performance matrix in
         // DKR-CATALOG.md passes, remove this switch and the dense legacy
         // launcher together. Neither GGUF nor Pascal dispatch uses the pilot.
-        if std::env::var_os(DENSE_WMMA_PILOT).as_deref() == Some(std::ffi::OsStr::new("ptx"))
-        {
+        if std::env::var_os(DENSE_WMMA_PILOT).as_deref() == Some(std::ffi::OsStr::new("ptx")) {
             match input.dtype() {
-                DType::F16 if compiled_moe_backend(0) == Some(MoeBackend::Wmma) =>
+                DType::F16 if compiled_moe_backend(0) == Some(MoeBackend::Wmma) => {
                     return wmma_ptx::launch::<f16>(
-                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk, is_prefill),
-                DType::BF16 if compiled_moe_backend(1) == Some(MoeBackend::Wmma) =>
+                        input,
+                        weights,
+                        topk_weights,
+                        sorted_token_ids,
+                        experts_ids,
+                        topk,
+                        is_prefill,
+                    )
+                }
+                DType::BF16 if compiled_moe_backend(1) == Some(MoeBackend::Wmma) => {
                     return wmma_ptx::launch::<bf16>(
-                        input, weights, topk_weights, sorted_token_ids, experts_ids, topk, is_prefill),
+                        input,
+                        weights,
+                        topk_weights,
+                        sorted_token_ids,
+                        experts_ids,
+                        topk,
+                        is_prefill,
+                    )
+                }
                 _ => {} // Pascal/SIMT and unsupported dtypes keep their current route.
             }
         }
@@ -337,9 +384,21 @@ pub fn moe_gemm_gguf(
 
         assert!(size_k % 8 == 0, "size_k must divisible by 8");
         #[cfg(feature = "cuda-dkr-catalog")]
-        candle::cuda_backend::dkr_telemetry::handle("candle.native.ptx.v1","moe_gguf","static_ffi","",0).record(candle::cuda_backend::dkr_telemetry::Event::FallbackSelected);
+        candle::cuda_backend::dkr_telemetry::handle(
+            "candle.native.ptx.v1",
+            "moe_gguf",
+            "static_ffi",
+            "",
+            0,
+        )
+        .record(candle::cuda_backend::dkr_telemetry::Event::FallbackSelected);
         unsafe {
-            if is_prefill && matches!(compiled_moe_backend(if dtype == DType::BF16 { 1 } else { 0 }), Some(MoeBackend::Wmma)) {
+            if is_prefill
+                && matches!(
+                    compiled_moe_backend(if dtype == DType::BF16 { 1 } else { 0 }),
+                    Some(MoeBackend::Wmma)
+                )
+            {
                 let input = input.to_dtype(dtype)?;
                 let (input, _) = input.storage_and_layout();
                 let (input_ptr, input_dtype) = match &*input {
@@ -369,7 +428,9 @@ pub fn moe_gemm_gguf(
                     input_dtype,
                     gguf_dtype as i32, // Q8_0: 0, Q4K: 1, Q2K: 2, Q3k: 3,  Q5K: 4, Q6K: 5 (for weight)
                     stream,
-                ) { candle::bail!("WMMA GGUF prefill unavailable in this build"); }
+                ) {
+                    candle::bail!("WMMA GGUF prefill unavailable in this build");
+                }
             } else {
                 let (input, _) = input.storage_and_layout();
                 let input = match &*input {
@@ -407,8 +468,19 @@ pub fn moe_gemm_gguf(
     }
 
     #[cfg(feature = "cuda-dkr-catalog")]
-    if input.device().as_cuda_device()?.dkr_moe_admit(true,input.dtype())? {
-        return dkr_moe::gguf(input, weights, topk_weights, sorted_token_ids, experts_ids, topk);
+    if input
+        .device()
+        .as_cuda_device()?
+        .dkr_moe_admit(true, input.dtype())?
+    {
+        return dkr_moe::gguf(
+            input,
+            weights,
+            topk_weights,
+            sorted_token_ids,
+            experts_ids,
+            topk,
+        );
     }
     #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
     {

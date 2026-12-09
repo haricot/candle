@@ -1,9 +1,7 @@
 //! Route-aware grouped matrix multiplication using cuTile.
 #![allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
 
-use candle::cuda_backend::cudarc::driver::{
-    CudaSlice, DeviceRepr, LaunchConfig, PushKernelArg,
-};
+use candle::cuda_backend::cudarc::driver::{CudaSlice, DeviceRepr, LaunchConfig, PushKernelArg};
 use candle::cuda_backend::{CudaDType, CudaDevice};
 use candle::cutile;
 use candle::{CudaStorage, DType, Layout, Result, Storage, Tensor};
@@ -671,8 +669,10 @@ fn launch_alignment<T: CudaDType + DeviceRepr>(
         .try_slice(start..end)
         .ok_or_else(|| candle::Error::msg("cuTile MoE top-k view exceeds storage"))?;
 
-    let align = device.get_or_load_func("candle_moe_align_block_size", &candle_kernels::MOE_ALIGN)?;
-    let scatter = device.get_or_load_func("candle_moe_align_scatter", &candle_kernels::MOE_ALIGN)?;
+    let align =
+        device.get_or_load_func("candle_moe_align_block_size", &candle_kernels::MOE_ALIGN)?;
+    let scatter =
+        device.get_or_load_func("candle_moe_align_scatter", &candle_kernels::MOE_ALIGN)?;
     const WARP: i32 = 32;
     const SCATTER_THREADS: u32 = 256;
     let padded_experts = num_experts.div_ceil(WARP as usize) as i32 * WARP;
@@ -800,11 +800,14 @@ mod tests {
             let ids = input.narrow(0, 1, 3)?;
             let routing = super::MoeRouting::new(&ids, 3)?;
             let stream = routing.device.cuda_stream();
-            let count = stream.clone_dtoh(&routing.num_tokens_post_padded)
+            let count = stream
+                .clone_dtoh(&routing.num_tokens_post_padded)
                 .map_err(candle::Error::wrap)?;
-            let experts = stream.clone_dtoh(&routing.expert_ids)
+            let experts = stream
+                .clone_dtoh(&routing.expert_ids)
                 .map_err(candle::Error::wrap)?;
-            let mut rows = stream.clone_dtoh(&routing.sorted_token_ids)
+            let mut rows = stream
+                .clone_dtoh(&routing.sorted_token_ids)
                 .map_err(candle::Error::wrap)?;
             assert_eq!(count, [32]);
             assert_eq!(experts, [0, 2, -1, -1]);

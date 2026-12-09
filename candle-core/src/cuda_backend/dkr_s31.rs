@@ -2,26 +2,26 @@
 //! Embedded modules remain available when the provider is not selected.
 //! Reuse Candle's original ABI, context, stream, module cache and launch path.
 
-use std::path::{Path, PathBuf};
-#[cfg(test)]
-use sha2::{Digest, Sha256};
+use super::WrapErr;
+use crate::Result;
 use candle_kernels as kernels;
 use cudarc::driver::CudaContext;
-use crate::Result;
-use super::WrapErr;
+#[cfg(test)]
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 
 use candle_kernels::dkr_s31_contract as contract;
-#[path = "dkr_s31_validation.rs"]
-mod validation;
 #[path = "dkr_native_catalog.rs"]
 mod native_catalog;
-use native_catalog::NativeRecipe;
+#[path = "dkr_s31_validation.rs"]
+mod validation;
+use crate::cuda_backend::bf16_recipe::{self, Bf16Recipe};
+use crate::cuda_backend::routed_recipe::{self, RoutedRecipe};
+use crate::quantized::fp4_recipe::{self, Fp4Recipe};
+use crate::quantized::fp8_recipe::{self, Fp8Recipe};
 #[cfg(not(candle_dkr_sealed))]
 use native_catalog::NativeCatalog;
-use crate::quantized::fp8_recipe::{self, Fp8Recipe};
-use crate::quantized::fp4_recipe::{self, Fp4Recipe};
-use crate::cuda_backend::bf16_recipe::{self, Bf16Recipe};
-use crate::cuda_backend::routed_recipe::{self,RoutedRecipe};
+use native_catalog::NativeRecipe;
 #[cfg(test)]
 use validation::{validate, verify_package};
 mod embedded {
@@ -33,9 +33,9 @@ mod neutral_mmq {
     include!(concat!(env!("OUT_DIR"), "/dkr_neutral_mmq.rs"));
 }
 mod neutral_recipes {
-    use super::{Fp8Recipe,Fp4Recipe,Bf16Recipe,RoutedRecipe};
     #[allow(unused_imports)] // Only generated when the embedded descriptor is provided.
     use super::bf16_recipe;
+    use super::{Bf16Recipe, Fp4Recipe, Fp8Recipe, RoutedRecipe};
     include!(concat!(env!("OUT_DIR"), "/dkr_neutral_recipes.rs"));
 }
 #[cfg(candle_dkr_attested)]
@@ -53,7 +53,7 @@ pub(super) struct ExternalModules {
     fp8: Fp8Recipe,
     fp4: Fp4Recipe,
     bf16: Bf16Recipe,
-    routed:RoutedRecipe,
+    routed: RoutedRecipe,
     mmq_symbols: std::collections::HashMap<String, std::collections::BTreeMap<String, String>>,
     neutral_mmq: Option<dkr_kernel_registry::mmq_recipe::MmqRecipe>,
     #[cfg(candle_dkr_cubin)]
@@ -80,7 +80,9 @@ pub(super) fn family(index: usize) -> Option<&'static str> {
         (kernels::QUANTIZED.index(), "quantized"),
         (kernels::TERNARY.index(), "ternary"),
         (kernels::UNARY.index(), "unary"),
-    ].into_iter().find_map(|(id, name)| (id == index).then_some(name))
+    ]
+    .into_iter()
+    .find_map(|(id, name)| (id == index).then_some(name))
 }
 
 impl ExternalModules {
@@ -102,10 +104,18 @@ impl ExternalModules {
                 crate::bail!("cuda-dkr-embedded missing build-verified catalogue");
             }
         }
-        let source = std::env::var("MISTRALRS_DKR_ARTIFACT_SOURCE")
-            .unwrap_or_else(|_| if embedded::ROOT.is_some() { "embedded".into() } else { "filesystem".into() });
+        let source = std::env::var("MISTRALRS_DKR_ARTIFACT_SOURCE").unwrap_or_else(|_| {
+            if embedded::ROOT.is_some() {
+                "embedded".into()
+            } else {
+                "filesystem".into()
+            }
+        });
         let Some(root) = std::env::var_os("CANDLE_DKR_S31_DIR").or_else(|| {
-            (source == "embedded").then_some(embedded::ROOT).flatten().map(std::ffi::OsString::from)
+            (source == "embedded")
+                .then_some(embedded::ROOT)
+                .flatten()
+                .map(std::ffi::OsString::from)
         }) else {
             return Ok(None);
         };
@@ -115,13 +125,18 @@ impl ExternalModules {
         let trace = std::env::var_os("CANDLE_DKR_TRACE").is_some();
         let (recipe, fp8, fp4, bf16, routed, rows) = match source.as_str() {
             "embedded" => {
-                let compiled_root = embedded::ROOT.ok_or_else(|| crate::Error::Msg("native artifacts were not embedded".into()))?;
+                let compiled_root = embedded::ROOT.ok_or_else(|| {
+                    crate::Error::Msg("native artifacts were not embedded".into())
+                })?;
                 if root != Path::new(compiled_root) {
                     crate::bail!("native directory differs from the embedded build input");
                 }
-                let id = embedded::RECIPE.ok_or_else(|| crate::Error::Msg("missing embedded native launch recipe".into()))?;
+                let id = embedded::RECIPE.ok_or_else(|| {
+                    crate::Error::Msg("missing embedded native launch recipe".into())
+                })?;
                 let recipe = NativeRecipe::from_id(id).map_err(crate::Error::Msg)?;
-                let rows = embedded::modules().into_iter()
+                let rows = embedded::modules()
+                    .into_iter()
                     .map(|(name, artifact, symbols)| (name.to_owned(), artifact, symbols))
                     .collect::<Vec<_>>();
                 let (fp8, fp4, bf16, routed) = if let Some(recipes) = neutral_recipes::RECIPES {
@@ -140,31 +155,55 @@ impl ExternalModules {
                     }
                     recipes
                 } else {
-                    let fp8=embedded::FP8_RECIPE.ok_or_else(|| crate::Error::Msg("missing embedded FP8 recipe".into()))?;
-                    if fp8!=recipe.fp8(){crate::bail!("embedded FP8 recipe differs from native ABI");}
-                    let fp4=embedded::FP4_RECIPE.ok_or_else(||crate::Error::Msg("missing embedded FP4 recipe".into()))?;
-                    if fp4!=recipe.fp4(){crate::bail!("embedded FP4 recipe differs from native ABI");}
-                    let bf16=embedded::BF16_RECIPE.ok_or_else(||crate::Error::Msg("missing embedded BF16 recipe".into()))?;
-                    if bf16!=recipe.bf16(){crate::bail!("embedded BF16 recipe differs from native ABI");}
-                    let routed=embedded::ROUTED_RECIPE.ok_or_else(||crate::Error::Msg("missing embedded MMVQ/MoE recipe".into()))?;
-                    if routed!=recipe.routed(){crate::bail!("embedded MMVQ/MoE recipe differs from native ABI");}
-                    (fp8,fp4,bf16,routed)
+                    let fp8 = embedded::FP8_RECIPE
+                        .ok_or_else(|| crate::Error::Msg("missing embedded FP8 recipe".into()))?;
+                    if fp8 != recipe.fp8() {
+                        crate::bail!("embedded FP8 recipe differs from native ABI");
+                    }
+                    let fp4 = embedded::FP4_RECIPE
+                        .ok_or_else(|| crate::Error::Msg("missing embedded FP4 recipe".into()))?;
+                    if fp4 != recipe.fp4() {
+                        crate::bail!("embedded FP4 recipe differs from native ABI");
+                    }
+                    let bf16 = embedded::BF16_RECIPE
+                        .ok_or_else(|| crate::Error::Msg("missing embedded BF16 recipe".into()))?;
+                    if bf16 != recipe.bf16() {
+                        crate::bail!("embedded BF16 recipe differs from native ABI");
+                    }
+                    let routed = embedded::ROUTED_RECIPE.ok_or_else(|| {
+                        crate::Error::Msg("missing embedded MMVQ/MoE recipe".into())
+                    })?;
+                    if routed != recipe.routed() {
+                        crate::bail!("embedded MMVQ/MoE recipe differs from native ABI");
+                    }
+                    (fp8, fp4, bf16, routed)
                 };
-                (recipe, fp8, fp4, bf16,routed, rows)
+                (recipe, fp8, fp4, bf16, routed, rows)
             }
             #[cfg(not(candle_dkr_sealed))]
             "filesystem" => {
                 if !root.is_absolute() || !root.is_dir() {
                     crate::bail!("CANDLE_DKR_S31_DIR must be an existing absolute directory");
                 }
-                let root = root.canonicalize().map_err(|e| crate::Error::Msg(e.to_string()))?;
+                let root = root
+                    .canonicalize()
+                    .map_err(|e| crate::Error::Msg(e.to_string()))?;
                 let catalog = NativeCatalog::load(&root).map_err(crate::Error::Msg)?;
                 let mut rows = Vec::with_capacity(catalog.families.len());
                 for name in &catalog.families {
-                    let (artifact, symbols) = catalog.read_package(&root, name).map_err(crate::Error::Msg)?;
+                    let (artifact, symbols) = catalog
+                        .read_package(&root, name)
+                        .map_err(crate::Error::Msg)?;
                     rows.push((name.clone(), artifact, symbols));
                 }
-                (catalog.recipe, catalog.recipe.fp8(), catalog.recipe.fp4(), catalog.recipe.bf16(),catalog.recipe.routed(), rows)
+                (
+                    catalog.recipe,
+                    catalog.recipe.fp8(),
+                    catalog.recipe.fp4(),
+                    catalog.recipe.bf16(),
+                    catalog.recipe.routed(),
+                    rows,
+                )
             }
             _ => crate::bail!("MISTRALRS_DKR_ARTIFACT_SOURCE must be embedded or filesystem"),
         };
@@ -172,11 +211,17 @@ impl ExternalModules {
         let mut native_keys = std::collections::HashMap::new();
         let mut mmq_symbols = std::collections::HashMap::new();
         for (name, artifact, symbols) in rows {
-            artifact.admit_exact_target(device_cc).map_err(crate::Error::Msg)?;
+            artifact
+                .admit_exact_target(device_cc)
+                .map_err(crate::Error::Msg)?;
             let key = RegistryKey::new(NATIVE_ABI, &name, "native", artifact.key().target_cc());
-            modules.insert(key.clone(), artifact).map_err(crate::Error::Msg)?;
+            modules
+                .insert(key.clone(), artifact)
+                .map_err(crate::Error::Msg)?;
             native_keys.insert(name.clone(), key);
-            if let Some(symbols) = symbols { mmq_symbols.insert(name, symbols); }
+            if let Some(symbols) = symbols {
+                mmq_symbols.insert(name, symbols);
+            }
         }
         #[cfg(candle_dkr_cubin)]
         let cubin_images = {
@@ -185,19 +230,29 @@ impl ExternalModules {
             }
             let mut images = std::collections::HashMap::new();
             for (family, image, sha, target_cc, ptx_sha) in embedded::cubins() {
-                let native_key = native_keys.get(family).ok_or_else(||
-                    crate::Error::Msg(format!("CUBIN family not in native catalogue: {family}")))?;
-                let original = modules.get(native_key).ok_or_else(||
-                    crate::Error::Msg(format!("CUBIN missing PTX identity: {family}")))?;
+                let native_key = native_keys.get(family).ok_or_else(|| {
+                    crate::Error::Msg(format!("CUBIN family not in native catalogue: {family}"))
+                })?;
+                let original = modules.get(native_key).ok_or_else(|| {
+                    crate::Error::Msg(format!("CUBIN missing PTX identity: {family}"))
+                })?;
                 if original.key().target_cc() != target_cc
                     || original.key().sha256() != ptx_sha
                     || target_cc != device_cc
                 {
                     crate::bail!("CUBIN target/PTX provenance mismatch: {family}");
                 }
-                if images.insert(original.key().clone(), EmbeddedCubin {
-                    family, image, sha256: sha,
-                }).is_some() {
+                if images
+                    .insert(
+                        original.key().clone(),
+                        EmbeddedCubin {
+                            family,
+                            image,
+                            sha256: sha,
+                        },
+                    )
+                    .is_some()
+                {
                     crate::bail!("duplicate physical CUBIN module: {family}");
                 }
             }
@@ -205,22 +260,49 @@ impl ExternalModules {
                 crate::bail!("missing CUBIN images; refusing PTX fallback in strict CUBIN mode");
             }
             if trace {
-                eprintln!("CANDLE_DKR_CUBIN_CATALOG source=embedded images={} target=sm{}", images.len(),device_cc);
+                eprintln!(
+                    "CANDLE_DKR_CUBIN_CATALOG source=embedded images={} target=sm{}",
+                    images.len(),
+                    device_cc
+                );
             }
             images
         };
-        let neutral_mmq = if source == "embedded" { neutral_mmq::RECIPE } else { None };
+        let neutral_mmq = if source == "embedded" {
+            neutral_mmq::RECIPE
+        } else {
+            None
+        };
         if let Some(table) = &neutral_mmq {
             if trace {
-                eprintln!("DKR_R124_S55A_MMQ_CATALOG source=embedded codecs={} target=sm{}",
-                    table.codecs.len(),device_cc);
+                eprintln!(
+                    "DKR_R124_S55A_MMQ_CATALOG source=embedded codecs={} target=sm{}",
+                    table.codecs.len(),
+                    device_cc
+                );
             }
         }
         if trace {
-            eprintln!("CANDLE_DKR_NATIVE_CATALOG source={source} manifests={}", modules.len());
-            eprintln!("CANDLE_DKR_CATALOG_ADMISSION source={source} elapsed_us={}", started.elapsed().as_micros());
+            eprintln!(
+                "CANDLE_DKR_NATIVE_CATALOG source={source} manifests={}",
+                modules.len()
+            );
+            eprintln!(
+                "CANDLE_DKR_CATALOG_ADMISSION source={source} elapsed_us={}",
+                started.elapsed().as_micros()
+            );
         }
-        Ok(Some(Self { modules, native_keys, mmq_symbols, trace, device_cc, recipe, fp8, fp4, bf16,routed,
+        Ok(Some(Self {
+            modules,
+            native_keys,
+            mmq_symbols,
+            trace,
+            device_cc,
+            recipe,
+            fp8,
+            fp4,
+            bf16,
+            routed,
             neutral_mmq,
             #[cfg(candle_dkr_cubin)]
             cubin_images,
@@ -232,35 +314,65 @@ impl ExternalModules {
         self.cubin_images.get(artifact.key())
     }
 
-    pub(super) fn routed_recipe(&self)->RoutedRecipe {self.routed}
+    pub(super) fn routed_recipe(&self) -> RoutedRecipe {
+        self.routed
+    }
 
-    pub(super) fn bf16_recipe(&self) -> Bf16Recipe { self.bf16 }
+    pub(super) fn bf16_recipe(&self) -> Bf16Recipe {
+        self.bf16
+    }
 
-    pub(super) fn fp4_recipe(&self) -> Fp4Recipe { self.fp4 }
+    pub(super) fn fp4_recipe(&self) -> Fp4Recipe {
+        self.fp4
+    }
 
-    pub(super) fn fp8_recipe(&self) -> Fp8Recipe { self.fp8 }
+    pub(super) fn fp8_recipe(&self) -> Fp8Recipe {
+        self.fp8
+    }
 
-    pub(super) fn mmq_configs(&self, codec: &str, rows: u32, batch: u32,
-        padded: u32, warp: i32, limit: i32)
-        -> Result<(String, cudarc::driver::LaunchConfig, cudarc::driver::LaunchConfig)>
-    {
+    pub(super) fn mmq_configs(
+        &self,
+        codec: &str,
+        rows: u32,
+        batch: u32,
+        padded: u32,
+        warp: i32,
+        limit: i32,
+    ) -> Result<(
+        String,
+        cudarc::driver::LaunchConfig,
+        cudarc::driver::LaunchConfig,
+    )> {
         use cudarc::driver::LaunchConfig;
         let geometry = if let Some(table) = &self.neutral_mmq {
-            let plan = table.select(codec, rows, batch, padded, warp, limit)
+            let plan = table
+                .select(codec, rows, batch, padded, warp, limit)
                 .map_err(|e| crate::Error::Msg(e.into()))?;
             if self.trace {
-                eprintln!("DKR_R124_S55A_MMQ_PLAN source=embedded codec={codec} tile={} shared_bytes={}",
-                    plan.matrix_key, plan.matrix_shared);
+                eprintln!(
+                    "DKR_R124_S55A_MMQ_PLAN source=embedded codec={codec} tile={} shared_bytes={}",
+                    plan.matrix_key, plan.matrix_shared
+                );
             }
             plan
         } else {
-            self.recipe.mmq_geometry(codec, rows, batch, padded, warp, limit)
+            self.recipe
+                .mmq_geometry(codec, rows, batch, padded, warp, limit)
                 .map_err(crate::Error::Msg)?
         };
-        Ok((geometry.matrix_key,
-            LaunchConfig { grid_dim: geometry.quant_grid, block_dim: geometry.quant_block, shared_mem_bytes: 0 },
-            LaunchConfig { grid_dim: geometry.matrix_grid, block_dim: geometry.matrix_block,
-                shared_mem_bytes: geometry.matrix_shared }))
+        Ok((
+            geometry.matrix_key,
+            LaunchConfig {
+                grid_dim: geometry.quant_grid,
+                block_dim: geometry.quant_block,
+                shared_mem_bytes: 0,
+            },
+            LaunchConfig {
+                grid_dim: geometry.matrix_grid,
+                block_dim: geometry.matrix_block,
+                shared_mem_bytes: geometry.matrix_shared,
+            },
+        ))
     }
 
     fn artifact(&self, name: &str) -> Option<&VerifiedArtifact> {
@@ -272,12 +384,18 @@ impl ExternalModules {
     }
 
     pub(super) fn mmq_entry(&self, family: &str, key: &str) -> Option<(&VerifiedArtifact, &str)> {
-        Some((self.artifact(family)?, self.mmq_symbols.get(family)?.get(key)?.as_str()))
+        Some((
+            self.artifact(family)?,
+            self.mmq_symbols.get(family)?.get(key)?.as_str(),
+        ))
     }
 
     pub(super) fn record_mmq_loaded(&self, family: &str) {
         if self.trace {
-            eprintln!("CANDLE_DKR_MODULE_LOADED family={family} target=sm{} source=external", self.device_cc);
+            eprintln!(
+                "CANDLE_DKR_MODULE_LOADED family={family} target=sm{} source=external",
+                self.device_cc
+            );
         }
     }
 
@@ -287,14 +405,20 @@ impl ExternalModules {
 
     pub(super) fn record_mmvq_loaded(&self) {
         if self.trace {
-            eprintln!("CANDLE_DKR_MODULE_LOADED family=mmvq_gguf target=sm{} source=external", self.device_cc);
+            eprintln!(
+                "CANDLE_DKR_MODULE_LOADED family=mmvq_gguf target=sm{} source=external",
+                self.device_cc
+            );
         }
     }
 
     pub(super) fn record_loaded(&self, index: usize) {
         if self.trace {
             if let Some(name) = family(index) {
-                eprintln!("CANDLE_DKR_MODULE_LOADED family={name} target=sm{} source=external", self.device_cc);
+                eprintln!(
+                    "CANDLE_DKR_MODULE_LOADED family={name} target=sm{} source=external",
+                    self.device_cc
+                );
             }
         }
     }
@@ -310,9 +434,16 @@ mod tests {
         assert_eq!(cudaforge_catalogue::PRODUCER, "cudaforge");
         assert_eq!(cudaforge_catalogue::TARGET_CC, contract::CC);
         assert_eq!(cudaforge_catalogue::ATTESTATION_SHA256.len(), 64);
-        assert!(cudaforge_catalogue::ATTESTATION_SHA256.bytes()
+        assert!(cudaforge_catalogue::ATTESTATION_SHA256
+            .bytes()
             .all(|b| b.is_ascii_hexdigit()));
-        assert_eq!(neutral_mmq::RECIPE.expect("qualified MMQ table").codecs.len(), 10);
+        assert_eq!(
+            neutral_mmq::RECIPE
+                .expect("qualified MMQ table")
+                .codecs
+                .len(),
+            10
+        );
         assert_eq!(neutral_recipes::FP8, fp8_recipe::S31_FP8);
         assert_eq!(neutral_recipes::FP4, fp4_recipe::S31_FP4);
         assert_eq!(neutral_recipes::BF16, bf16_recipe::S31_BF16);
@@ -325,53 +456,64 @@ mod tests {
     fn dkr_s55b_typed_recipes_match_qualified_s31() {
         // Frozen S31 values are an independent test oracle only.
         // The S5.5b runtime never uses these equalities to admit a recipe.
-        let fp8=neutral_recipes::FP8;
-        let fp4=neutral_recipes::FP4;
-        let bf16=neutral_recipes::BF16;
-        let routed=neutral_recipes::ROUTED;
-        assert_eq!(fp8,fp8_recipe::S31_FP8);
-        assert_eq!(fp4,fp4_recipe::S31_FP4);
-        assert_eq!(bf16,bf16_recipe::S31_BF16);
-        assert_eq!(routed,routed_recipe::S31_ROUTED);
-        for tokens in [1,3,4,8,32] {
-            for rows in [1,65,512] {
-                for dp4a in [true,false] {
-                    assert_eq!(fp8.matrix(dp4a,tokens,rows),
-                        fp8_recipe::S31_FP8.matrix(dp4a,tokens,rows));
+        let fp8 = neutral_recipes::FP8;
+        let fp4 = neutral_recipes::FP4;
+        let bf16 = neutral_recipes::BF16;
+        let routed = neutral_recipes::ROUTED;
+        assert_eq!(fp8, fp8_recipe::S31_FP8);
+        assert_eq!(fp4, fp4_recipe::S31_FP4);
+        assert_eq!(bf16, bf16_recipe::S31_BF16);
+        assert_eq!(routed, routed_recipe::S31_ROUTED);
+        for tokens in [1, 3, 4, 8, 32] {
+            for rows in [1, 65, 512] {
+                for dp4a in [true, false] {
+                    assert_eq!(
+                        fp8.matrix(dp4a, tokens, rows),
+                        fp8_recipe::S31_FP8.matrix(dp4a, tokens, rows)
+                    );
                 }
             }
         }
-        for n in [1,511,512,1024] {
-            for batch in [1,8,9,17] {
-                assert_eq!(fp4.native_matrix(61,false,n,batch),
-                    fp4_recipe::S31_FP4.native_matrix(61,false,n,batch));
-                assert_eq!(fp4.native_matrix(61,true,n,batch),
-                    fp4_recipe::S31_FP4.native_matrix(61,true,n,batch));
+        for n in [1, 511, 512, 1024] {
+            for batch in [1, 8, 9, 17] {
+                assert_eq!(
+                    fp4.native_matrix(61, false, n, batch),
+                    fp4_recipe::S31_FP4.native_matrix(61, false, n, batch)
+                );
+                assert_eq!(
+                    fp4.native_matrix(61, true, n, batch),
+                    fp4_recipe::S31_FP4.native_matrix(61, true, n, batch)
+                );
             }
         }
         for batch in 1..=8 {
-            let plan=routed.mmvq("q4_k","f16",1024,1024,129,batch).unwrap();
-            let prior=routed_recipe::S31_ROUTED.mmvq("q4_k","f16",1024,1024,129,batch).unwrap();
-            assert_eq!(plan.quant,prior.quant);
-            assert_eq!(plan.matrix,prior.matrix);
-            assert_eq!(plan.qcfg,prior.qcfg);
-            assert_eq!(plan.mcfg,prior.mcfg);
+            let plan = routed.mmvq("q4_k", "f16", 1024, 1024, 129, batch).unwrap();
+            let prior = routed_recipe::S31_ROUTED
+                .mmvq("q4_k", "f16", 1024, 1024, 129, batch)
+                .unwrap();
+            assert_eq!(plan.quant, prior.quant);
+            assert_eq!(plan.matrix, prior.matrix);
+            assert_eq!(plan.qcfg, prior.qcfg);
+            assert_eq!(plan.mcfg, prior.mcfg);
         }
-        for e in [1,32,33,128] {
-            assert_eq!(routed.simt(e,129,1024,17).unwrap(),
-                routed_recipe::S31_ROUTED.simt(e,129,1024,17).unwrap());
+        for e in [1, 32, 33, 128] {
+            assert_eq!(
+                routed.simt(e, 129, 1024, 17).unwrap(),
+                routed_recipe::S31_ROUTED.simt(e, 129, 1024, 17).unwrap()
+            );
         }
-        for codec in ["q8_0","q4_k","q2_k","q3_k","q5_k","q6_k"] {
-            let x=routed.gguf(codec,129,1024,2,4).unwrap();
-            let y=routed_recipe::S31_ROUTED.gguf(codec,129,1024,2,4).unwrap();
-            assert_eq!(x.padded,y.padded);
-            assert_eq!(x.scratch,y.scratch);
-            assert_eq!(x.qcfg,y.qcfg);
-            assert_eq!(x.mcfg,y.mcfg);
+        for codec in ["q8_0", "q4_k", "q2_k", "q3_k", "q5_k", "q6_k"] {
+            let x = routed.gguf(codec, 129, 1024, 2, 4).unwrap();
+            let y = routed_recipe::S31_ROUTED
+                .gguf(codec, 129, 1024, 2, 4)
+                .unwrap();
+            assert_eq!(x.padded, y.padded);
+            assert_eq!(x.scratch, y.scratch);
+            assert_eq!(x.qcfg, y.qcfg);
+            assert_eq!(x.mcfg, y.mcfg);
         }
         println!("DKR_R124_S55B_TYPED_PARITY=PASS fp8=1 fp4=1 bf16=1 routed=1");
     }
-
 
     #[cfg(candle_dkr_sealed)]
     #[test]
@@ -379,7 +521,8 @@ mod tests {
         let rows = embedded::modules();
         assert!(embedded::ROOT.is_some());
         assert_eq!(rows.len(), contract::FAMILIES.len());
-        let families: std::collections::BTreeSet<_> = rows.iter().map(|(name, _, _)| *name).collect();
+        let families: std::collections::BTreeSet<_> =
+            rows.iter().map(|(name, _, _)| *name).collect();
         assert_eq!(families, contract::FAMILIES.iter().copied().collect());
         for (name, artifact, _) in rows {
             let actual = format!("{:x}", Sha256::digest(artifact.ptx().as_bytes()));
@@ -389,21 +532,30 @@ mod tests {
     }
 
     #[test]
-    fn dkr_routed_recipe_embedded_table(){
+    fn dkr_routed_recipe_embedded_table() {
         match embedded::ROOT {
             Some(_) => {
-                let recipe=NativeRecipe::from_id(embedded::RECIPE.unwrap()).unwrap();
-                assert_eq!(embedded::ROUTED_RECIPE.unwrap(),recipe.routed());
-                let rows=embedded::modules();
-                let (_,artifact,_)=rows.iter().find(|(name,_,_)|*name=="mmvq_gguf").unwrap();
-                for symbol in contract::mmvq_entries(){assert!(artifact.has_entry(&symbol));}
-                for (family,count) in [("moe_simt_f16",3),("moe_gguf",7)] {
-                    let (_,artifact,map)=rows.iter().find(|(name,_,_)|*name==family).unwrap();
-                    let map=map.as_ref().unwrap(); assert_eq!(map.len(),count);
-                    for symbol in map.values(){assert!(artifact.has_entry(symbol));}
+                let recipe = NativeRecipe::from_id(embedded::RECIPE.unwrap()).unwrap();
+                assert_eq!(embedded::ROUTED_RECIPE.unwrap(), recipe.routed());
+                let rows = embedded::modules();
+                let (_, artifact, _) = rows
+                    .iter()
+                    .find(|(name, _, _)| *name == "mmvq_gguf")
+                    .unwrap();
+                for symbol in contract::mmvq_entries() {
+                    assert!(artifact.has_entry(&symbol));
+                }
+                for (family, count) in [("moe_simt_f16", 3), ("moe_gguf", 7)] {
+                    let (_, artifact, map) =
+                        rows.iter().find(|(name, _, _)| *name == family).unwrap();
+                    let map = map.as_ref().unwrap();
+                    assert_eq!(map.len(), count);
+                    for symbol in map.values() {
+                        assert!(artifact.has_entry(symbol));
+                    }
                 }
             }
-            None=>assert!(embedded::ROUTED_RECIPE.is_none()),
+            None => assert!(embedded::ROUTED_RECIPE.is_none()),
         }
     }
 
@@ -417,7 +569,10 @@ mod tests {
                 let rows = embedded::modules();
                 let (_, artifact, _) = rows.iter().find(|(name, _, _)| *name == "cast").unwrap();
                 for symbol in bf16.cast_symbols() {
-                    assert!(artifact.has_entry(symbol), "missing embedded BF16 entry {symbol}");
+                    assert!(
+                        artifact.has_entry(symbol),
+                        "missing embedded BF16 entry {symbol}"
+                    );
                 }
             }
             None => assert!(embedded::BF16_RECIPE.is_none()),
@@ -432,8 +587,13 @@ mod tests {
                 let fp4 = embedded::FP4_RECIPE.unwrap();
                 assert_eq!(fp4, recipe.fp4());
                 let rows = embedded::modules();
-                let (_, artifact, _) = rows.iter().find(|(name, _, _)| *name == "quantized").unwrap();
-                for symbol in fp4.symbols() { assert!(artifact.has_entry(symbol), "missing FP4 entry {symbol}"); }
+                let (_, artifact, _) = rows
+                    .iter()
+                    .find(|(name, _, _)| *name == "quantized")
+                    .unwrap();
+                for symbol in fp4.symbols() {
+                    assert!(artifact.has_entry(symbol), "missing FP4 entry {symbol}");
+                }
             }
             None => assert!(embedded::FP4_RECIPE.is_none()),
         }
@@ -447,9 +607,15 @@ mod tests {
                 let fp8 = embedded::FP8_RECIPE.unwrap();
                 assert_eq!(fp8, recipe.fp8());
                 let rows = embedded::modules();
-                let (_, artifact, _) = rows.iter().find(|(name, _, _)| *name == "quantized").unwrap();
+                let (_, artifact, _) = rows
+                    .iter()
+                    .find(|(name, _, _)| *name == "quantized")
+                    .unwrap();
                 for symbol in fp8.symbols() {
-                    assert!(artifact.has_entry(symbol), "missing embedded FP8 entry {symbol}");
+                    assert!(
+                        artifact.has_entry(symbol),
+                        "missing embedded FP8 entry {symbol}"
+                    );
                 }
             }
             None => {
@@ -469,26 +635,31 @@ mod tests {
             for rows in [1, 64, 65, 129, 1024] {
                 for batch in [1, 8, 9, 16, 17, 64, 65, 1024] {
                     let frozen = NativeRecipe::S31NativeV1
-                        .mmq_geometry(codec,rows,batch,1024,32,49152).unwrap();
-                    let plan = neutral.select(codec,rows,batch,1024,32,49152).unwrap();
-                    assert_eq!(plan.matrix_key,frozen.matrix_key, "{codec}: {rows}/{batch}");
-                    assert_eq!(plan.matrix_grid,frozen.matrix_grid);
-                    assert_eq!(plan.quant_grid,frozen.quant_grid);
-                    assert_eq!(plan.quant_block,frozen.quant_block);
-                    assert_eq!(plan.matrix_block,frozen.matrix_block);
-                    assert_eq!(plan.matrix_shared,frozen.matrix_shared);
+                        .mmq_geometry(codec, rows, batch, 1024, 32, 49152)
+                        .unwrap();
+                    let plan = neutral.select(codec, rows, batch, 1024, 32, 49152).unwrap();
+                    assert_eq!(
+                        plan.matrix_key, frozen.matrix_key,
+                        "{codec}: {rows}/{batch}"
+                    );
+                    assert_eq!(plan.matrix_grid, frozen.matrix_grid);
+                    assert_eq!(plan.quant_grid, frozen.quant_grid);
+                    assert_eq!(plan.quant_block, frozen.quant_block);
+                    assert_eq!(plan.matrix_block, frozen.matrix_block);
+                    assert_eq!(plan.matrix_shared, frozen.matrix_shared);
                 }
             }
         }
-        assert!(neutral.select("q4_k",64,9,0,32,49152).is_err());
-        assert!(neutral.select("unknown",64,9,1024,32,49152).is_err());
-        assert!(neutral.select("q4_k",64,9,1024,16,49152).is_err());
+        assert!(neutral.select("q4_k", 64, 9, 0, 32, 49152).is_err());
+        assert!(neutral.select("unknown", 64, 9, 1024, 32, 49152).is_err());
+        assert!(neutral.select("q4_k", 64, 9, 1024, 16, 49152).is_err());
         println!("DKR_R124_S55A_TABLE_PARITY=PASS codecs=10");
     }
 
     #[test]
     fn dkr_s31_manifest_contract() {
-        let text = ".version 8.0\n.target sm_61\n.address_size 64\n.visible .entry sample() { ret; }\n";
+        let text =
+            ".version 8.0\n.target sm_61\n.address_size 64\n.visible .entry sample() { ret; }\n";
         let mut m = serde_json::json!({
             "schema": contract::SCHEMA, "base_revision": contract::BASE,
             "target_cc": 61, "family": "unary", "flags": contract::FLAGS,

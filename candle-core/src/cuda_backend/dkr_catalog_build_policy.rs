@@ -52,9 +52,15 @@ mod tests {
             ..Default::default()
         };
         assert!(!Deployment::select(bare).sealed);
-        let cubin = Deployment::select(Inputs { cubin_input: true, ..bare });
+        let cubin = Deployment::select(Inputs {
+            cubin_input: true,
+            ..bare
+        });
         assert!(cubin.sealed && cubin.cubin && !cubin.attested && !cubin.qualified_default);
-        let bundle = Deployment::select(Inputs { attestation_input: true, ..bare });
+        let bundle = Deployment::select(Inputs {
+            attestation_input: true,
+            ..bare
+        });
         assert!(bundle.sealed && bundle.cubin && bundle.attested && bundle.qualified_default);
     }
 

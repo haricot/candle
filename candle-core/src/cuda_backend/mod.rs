@@ -23,7 +23,7 @@ use candle_kernels::catalog::routed_recipe;
 mod device;
 mod error;
 mod utils;
-pub use device::{CudaDevice, DeviceId, CudaFunc};
+pub use device::{CudaDevice, CudaFunc, DeviceId};
 #[cfg(feature = "cuda-dkr-catalog")]
 pub use dkr_kernel_registry::telemetry as dkr_telemetry;
 pub use error::{CudaError, WrapErr};

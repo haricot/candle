@@ -32,15 +32,16 @@ fn main() -> Result<()> {
         env::var_os(HYBRID_STATIC_FEATURE).is_some(),
     );
 
-    const SEALED_INPUTS: [&str; 2] =
-        ["DKR_EMBED_CUBIN_DIR", "DKR_EMBED_S55C_CUDAFORGE_DIR"];
+    const SEALED_INPUTS: [&str; 2] = ["DKR_EMBED_CUBIN_DIR", "DKR_EMBED_S55C_CUDAFORGE_DIR"];
     for name in SEALED_INPUTS {
         println!("cargo::rerun-if-env-changed={name}");
     }
     println!("cargo::rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_EMBEDDED");
     let sealed = env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some()
         || (env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some()
-            && SEALED_INPUTS.into_iter().any(|name| env::var_os(name).is_some()));
+            && SEALED_INPUTS
+                .into_iter()
+                .any(|name| env::var_os(name).is_some()));
     if sealed && compile_ptx {
         panic!("sealed CUDA catalogue forbids built-in CUDA producer features");
     }
@@ -62,7 +63,9 @@ fn main() -> Result<()> {
 
     let compute_cap = detect_compute_cap().map(|arch| arch.base()).unwrap_or(80);
     println!("cargo:rustc-env=CANDLE_CUDA_COMPUTE_CAP={compute_cap}");
-    if compute_cap >= 70 { println!("cargo:rustc-cfg=candle_moe_wmma"); }
+    if compute_cap >= 70 {
+        println!("cargo:rustc-cfg=candle_moe_wmma");
+    }
     let legacy_bf16 = compute_cap < 80 && env::var_os(LEGACY_BF16_FEATURE).is_some();
     let legacy_fp8 = compute_cap < 89 && env::var_os(LEGACY_FP8_FEATURE).is_some();
 
@@ -129,7 +132,8 @@ fn main() -> Result<()> {
         if compute_cap < 80 {
             gguf = gguf.arg("-DNO_BF16_KERNEL");
         }
-        gguf.build_ptx()?.write(out_dir.join("moe_wmma_gguf_ptx.rs"))?;
+        gguf.build_ptx()?
+            .write(out_dir.join("moe_wmma_gguf_ptx.rs"))?;
     }
 
     // Static/hybrid compatibility only: native catalogue returned above.

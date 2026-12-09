@@ -411,9 +411,16 @@ fn mul_mat_vec_via_q8_1(
         _ => crate::bail!("unsupported dtype for quantized matmul {dtype:?}"),
     };
     let mx_plan = if dtype == GgmlDType::Mxfp4 {
-        Some(dev.fp4_launch_recipe().mx_vector(nrows,b_size).map_err(|e| crate::Error::Msg(e.into()))?)
-    } else { None };
-    let kernel_name = mx_plan.map_or_else(|| format!("{kernel_name}{b_size}"), |p| p.symbol.to_owned());
+        Some(
+            dev.fp4_launch_recipe()
+                .mx_vector(nrows, b_size)
+                .map_err(|e| crate::Error::Msg(e.into()))?,
+        )
+    } else {
+        None
+    };
+    let kernel_name =
+        mx_plan.map_or_else(|| format!("{kernel_name}{b_size}"), |p| p.symbol.to_owned());
     let func = dev.get_or_load_func(&kernel_name, &candle_kernels::QUANTIZED)?;
     let dst = dev.alloc_zeros::<f32>(nrows * b_size)?;
     // https://github.com/ggerganov/llama.cpp/blob/facb8b56f8fd3bb10a693bf0943ae9d69d0828ef/ggml-cuda/mmvq.cu#L98
@@ -489,12 +496,25 @@ fn mul_mat_via_q8_1(
         _ => crate::bail!("unsupported dtype for quantized matmul {dtype:?}"),
     };
     let mx_plan = if dtype == GgmlDType::Mxfp4 {
-        Some(dev.fp4_launch_recipe().mx_matrix(x_rows,y_cols).map_err(|e| crate::Error::Msg(e.into()))?)
-    } else { None };
-    let func = dev.get_or_load_func(mx_plan.map_or(kernel_name, |p| p.symbol), &candle_kernels::QUANTIZED)?;
+        Some(
+            dev.fp4_launch_recipe()
+                .mx_matrix(x_rows, y_cols)
+                .map_err(|e| crate::Error::Msg(e.into()))?,
+        )
+    } else {
+        None
+    };
+    let func = dev.get_or_load_func(
+        mx_plan.map_or(kernel_name, |p| p.symbol),
+        &candle_kernels::QUANTIZED,
+    )?;
     let dst = dev.alloc_zeros::<f32>(x_rows * y_cols)?;
     let cfg = if let Some(plan) = mx_plan {
-        cudarc::driver::LaunchConfig { grid_dim: plan.grid, block_dim: plan.block, shared_mem_bytes: 0 }
+        cudarc::driver::LaunchConfig {
+            grid_dim: plan.grid,
+            block_dim: plan.block,
+            shared_mem_bytes: 0,
+        }
     } else {
         cudarc::driver::LaunchConfig {
             grid_dim: (
@@ -580,9 +600,18 @@ fn indexed_moe_forward_fused_q8_1_input(
         _ => crate::bail!("unsupported dtype for indexed_moe_forward {w_dtype:?}"),
     };
     let mx_plan = if w_dtype == GgmlDType::Mxfp4 {
-        Some(dev.fp4_launch_recipe().mx_indexed(n,batch,topk).map_err(|e| crate::Error::Msg(e.into()))?)
-    } else { None };
-    let func = dev.get_or_load_func(mx_plan.map_or(kernel_name, |p| p.symbol), &candle_kernels::QUANTIZED)?;
+        Some(
+            dev.fp4_launch_recipe()
+                .mx_indexed(n, batch, topk)
+                .map_err(|e| crate::Error::Msg(e.into()))?,
+        )
+    } else {
+        None
+    };
+    let func = dev.get_or_load_func(
+        mx_plan.map_or(kernel_name, |p| p.symbol),
+        &candle_kernels::QUANTIZED,
+    )?;
     let (nblocks, nwarps) = (n as u32, 4);
     let cfg = cudarc::driver::LaunchConfig {
         grid_dim: mx_plan.map_or((nblocks, batch as u32, topk as u32), |p| p.grid),

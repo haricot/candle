@@ -36,7 +36,11 @@ impl Bf16Recipe {
 /// Historical static compatibility policy, ONLY used without a native
 /// catalogue. Preserve the feature's existing pre-Ampere boundary.
 pub fn legacy_static_matmul(cc: u32) -> Bf16MatmulRoute {
-    if cc < 80 { Bf16MatmulRoute::WidenF32 } else { Bf16MatmulRoute::Native }
+    if cc < 80 {
+        Bf16MatmulRoute::WidenF32
+    } else {
+        Bf16MatmulRoute::Native
+    }
 }
 
 #[cfg(test)]

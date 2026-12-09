@@ -29,8 +29,7 @@ impl Nvfp4Linear {
         scales_e4m3: &[u8],
         weight_scale_2: f32,
     ) -> Result<Self> {
-        let backend =
-            Nvfp4Native::from_packed(device, n, k, packed, scales_e4m3, weight_scale_2)?;
+        let backend = Nvfp4Native::from_packed(device, n, k, packed, scales_e4m3, weight_scale_2)?;
         Ok(Self {
             backend,
             device: device.clone(),

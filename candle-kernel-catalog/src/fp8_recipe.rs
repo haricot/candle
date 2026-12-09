@@ -37,7 +37,13 @@ pub struct Fp8Launch {
 
 impl Fp8Recipe {
     pub fn symbols(self) -> [&'static str; 5] {
-        [self.simt_gemv, self.simt_prefill, self.dp4a_gemv, self.dp4a_prefill, self.quantize]
+        [
+            self.simt_gemv,
+            self.simt_prefill,
+            self.dp4a_gemv,
+            self.dp4a_prefill,
+            self.quantize,
+        ]
     }
 
     pub fn matrix_symbol(self, dp4a: bool, tokens: usize) -> (&'static str, usize) {
@@ -56,17 +62,33 @@ impl Fp8Recipe {
         let (symbol, tile) = self.matrix_symbol(dp4a, tokens);
         Ok(Fp8Launch {
             symbol,
-            grid: (rows.div_ceil(self.rows_per_block) as u32, tokens.div_ceil(tile) as u32, 1),
+            grid: (
+                rows.div_ceil(self.rows_per_block) as u32,
+                tokens.div_ceil(tile) as u32,
+                1,
+            ),
             block: (self.threads, 1, 1),
         })
     }
 
-    pub fn activation(self, tokens: usize, k: usize, group: usize) -> Result<Fp8Launch, &'static str> {
-        if tokens == 0 || tokens > 65535 || k == 0 || !self.groups.contains(&group)
-            || k % group != 0 || k % self.k_alignment != 0 {
+    pub fn activation(
+        self,
+        tokens: usize,
+        k: usize,
+        group: usize,
+    ) -> Result<Fp8Launch, &'static str> {
+        if tokens == 0
+            || tokens > 65535
+            || k == 0
+            || !self.groups.contains(&group)
+            || !k.is_multiple_of(group)
+            || !k.is_multiple_of(self.k_alignment)
+        {
             return Err("F8E activation launch dimensions outside ABI");
         }
-        let elements = tokens.checked_mul(k).filter(|&v| v <= i32::MAX as usize)
+        let elements = tokens
+            .checked_mul(k)
+            .filter(|&v| v <= i32::MAX as usize)
             .ok_or("F8E activation launch overflow")?;
         Ok(Fp8Launch {
             symbol: self.quantize,
@@ -93,8 +115,18 @@ mod tests {
                         (true, true) => "fp8_sm61_dp4a_prefill4",
                     };
                     assert_eq!(plan.symbol, expected);
-                    assert_eq!(plan.grid, (rows.div_ceil(4) as u32,
-                        if tokens >= 4 { tokens.div_ceil(4) as u32 } else { tokens as u32 }, 1));
+                    assert_eq!(
+                        plan.grid,
+                        (
+                            rows.div_ceil(4) as u32,
+                            if tokens >= 4 {
+                                tokens.div_ceil(4) as u32
+                            } else {
+                                tokens as u32
+                            },
+                            1
+                        )
+                    );
                     assert_eq!(plan.block, (128, 1, 1));
                 }
             }

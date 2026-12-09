@@ -62,7 +62,8 @@ impl Module {
     /// Compatibility accessor for callers using the static CUDA build.
     /// Catalogue consumers should resolve the module identifier via DKR.
     pub fn ptx(&self) -> &'static str {
-        self.static_ptx().expect("built-in PTX omitted in DKR catalogue mode")
+        self.static_ptx()
+            .expect("built-in PTX omitted in DKR catalogue mode")
     }
 }
 
@@ -145,28 +146,36 @@ mod tests {
     use super::*;
     #[test]
     fn dkr_builtin_ptx_inventory() {
-        let modules = [AFFINE, BINARY, CAST, CONV, FILL, INDEXING, QUANTIZED,
-            REDUCE, SORT, TERNARY, UNARY];
+        let modules = [
+            AFFINE, BINARY, CAST, CONV, FILL, INDEXING, QUANTIZED, REDUCE, SORT, TERNARY, UNARY,
+        ];
         for (index, module) in modules.iter().enumerate() {
             assert_eq!(module.index(), index);
             assert_eq!(module.static_ptx().is_some(), BUILTIN_PTX_ENABLED);
-            if let Some(ptx) = module.static_ptx() { assert!(!ptx.is_empty()); }
+            if let Some(ptx) = module.static_ptx() {
+                assert!(!ptx.is_empty());
+            }
         }
-        let expected = !cfg!(feature = "cuda-dkr-catalog") || cfg!(feature = "cuda-dkr-hybrid-static");
+        let expected =
+            !cfg!(feature = "cuda-dkr-catalog") || cfg!(feature = "cuda-dkr-hybrid-static");
         assert_eq!(BUILTIN_PTX_ENABLED, expected);
         assert_eq!(STATIC_FFI_ENABLED, expected);
         assert_eq!(MOE_ALIGN.index(), modules.len());
         assert_eq!(MOE_WMMA.index(), modules.len() + 1);
         assert_eq!(ALL_IDS.len(), modules.len() + 3);
         assert_eq!(MOE_WMMA.static_ptx().is_some(), cfg!(candle_moe_wmma));
-        assert_eq!(MOE_ALIGN.static_ptx().is_some(), expected && cfg!(feature = "cutile"));
+        assert_eq!(
+            MOE_ALIGN.static_ptx().is_some(),
+            expected && cfg!(feature = "cutile")
+        );
     }
 
     #[cfg(any(feature = "cutile", candle_moe_wmma))]
     fn widths(ptx: &str, name: &str) -> Vec<u32> {
         let signature = ptx.split_once(&format!(".entry {name}(")).unwrap().1;
         let (params, _) = signature.split_once(')').unwrap();
-        params.split(',')
+        params
+            .split(',')
             .map(|p| {
                 let mut words = p.split_whitespace();
                 assert_eq!(words.next(), Some(".param"));
@@ -191,7 +200,12 @@ mod tests {
         assert_eq!(widths(ptx, "candle_wmma_decode_f16"), launch);
         assert_eq!(widths(ptx, "candle_wmma_prefill_f16"), launch);
         let cc: u32 = env!("CANDLE_CUDA_COMPUTE_CAP").parse().unwrap();
-        assert_eq!(ptx.lines().filter(|line| line.starts_with(".target ")).count(), 1);
+        assert_eq!(
+            ptx.lines()
+                .filter(|line| line.starts_with(".target "))
+                .count(),
+            1
+        );
         assert!(ptx.contains(&format!(".target sm_{cc}")));
         if cc >= 80 {
             assert_eq!(widths(ptx, "candle_wmma_decode_bf16"), launch);
@@ -211,7 +225,10 @@ mod tests {
             for (ty, present) in [("f16", true), ("bf16", has_bf16)] {
                 let name = format!("candle_gguf_wmma_{codec}_{ty}");
                 if present {
-                    assert_eq!(widths(ptx, &name), [64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32]);
+                    assert_eq!(
+                        widths(ptx, &name),
+                        [64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32]
+                    );
                 } else {
                     assert!(!ptx.contains(&name));
                 }
@@ -223,9 +240,14 @@ mod tests {
     #[test]
     fn moe_alignment_ptx_entry_parameter_widths() {
         let ptx = MOE_ALIGN.ptx();
-        assert_eq!(widths(ptx, "candle_moe_align_block_size"),
-            [64, 64, 64, 64, 32, 32, 32, 32, 64, 64, 32]);
-        assert_eq!(widths(ptx, "candle_moe_align_scatter"), [64, 64, 64, 64, 32]);
+        assert_eq!(
+            widths(ptx, "candle_moe_align_block_size"),
+            [64, 64, 64, 64, 32, 32, 32, 32, 64, 64, 32]
+        );
+        assert_eq!(
+            widths(ptx, "candle_moe_align_scatter"),
+            [64, 64, 64, 64, 32]
+        );
     }
 }
 
