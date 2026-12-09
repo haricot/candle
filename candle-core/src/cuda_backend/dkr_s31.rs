@@ -54,6 +54,7 @@ pub(super) struct ExternalModules {
     fp4: Fp4Recipe,
     bf16: Bf16Recipe,
     routed: RoutedRecipe,
+    mmq_limits: std::sync::OnceLock<(i32, i32)>,
     mmq_symbols: std::collections::HashMap<String, std::collections::BTreeMap<String, String>>,
     neutral_mmq: Option<dkr_kernel_registry::mmq_recipe::MmqRecipe>,
     #[cfg(candle_dkr_cubin)]
@@ -296,6 +297,7 @@ impl ExternalModules {
             modules,
             native_keys,
             mmq_symbols,
+            mmq_limits: std::sync::OnceLock::new(),
             trace,
             device_cc,
             recipe,
@@ -332,18 +334,39 @@ impl ExternalModules {
 
     pub(super) fn mmq_configs(
         &self,
+        context: &cudarc::driver::CudaContext,
         codec: &str,
         rows: u32,
         batch: u32,
         padded: u32,
-        warp: i32,
-        limit: i32,
     ) -> Result<(
         String,
         cudarc::driver::LaunchConfig,
         cudarc::driver::LaunchConfig,
     )> {
-        use cudarc::driver::LaunchConfig;
+        use cudarc::driver::{result, sys::CUdevice_attribute as Attr, LaunchConfig};
+        // These are immutable device attributes. Avoid two driver calls per
+        // new shape/thread without caching failed queries or defaulting limits.
+        let (warp, limit) = if let Some(&limits) = self.mmq_limits.get() {
+            limits
+        } else {
+            let device = context.cu_device();
+            let limit = unsafe {
+                result::device::get_attribute(
+                    device,
+                    Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
+                )
+            }
+            .w()?;
+            let warp = unsafe {
+                result::device::get_attribute(device, Attr::CU_DEVICE_ATTRIBUTE_WARP_SIZE)
+            }
+            .w()?;
+            let limits = (warp, limit);
+            // Concurrent first callers may query the same immutable values.
+            let _ = self.mmq_limits.set(limits);
+            limits
+        };
         let geometry = if let Some(table) = &self.neutral_mmq {
             let plan = table
                 .select(codec, rows, batch, padded, warp, limit)

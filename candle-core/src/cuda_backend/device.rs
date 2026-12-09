@@ -101,7 +101,6 @@ pub struct CudaDevice {
     dkr_image_mode: dkr_image_policy::DkrImageMode,
     #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
     bf16_matmul_route: super::bf16_recipe::Bf16MatmulRoute,
-    custom_modules: Arc<std::sync::RwLock<HashMap<String, Arc<cudarc::driver::CudaModule>>>>,
     stream: Arc<cudarc::driver::CudaStream>,
     pub(crate) blas: Arc<cudarc::cublas::CudaBlas>,
     curand: Arc<Mutex<CudaRng>>,
@@ -388,32 +387,24 @@ impl CudaDevice {
         self.id
     }
 
+    /// The first successful load binds the caller-supplied module name to its
+    /// PTX for this device. Use a new name to load different code.
     pub fn get_or_load_custom_func(
         &self,
         fn_name: &str,
         module_name: &str,
         ptx: &str,
     ) -> Result<CudaFunc> {
-        let ms = self.custom_modules.read().unwrap();
-        if let Some(mdl) = ms.get(module_name).as_ref() {
-            let func = mdl.load_function(fn_name).w()?;
-            return Ok(CudaFunc::new(func, self.stream.clone()));
-        }
-        drop(ms);
-        let mut ms = self.custom_modules.write().unwrap();
-        if let Some(module) = ms.get(module_name) {
-            return Ok(CudaFunc::new(
-                module.load_function(fn_name).w()?,
-                self.stream.clone(),
-            ));
-        }
-        let cuda_module = self.context.load_module(ptx.into()).w()?;
-        let func = cuda_module.load_function(fn_name).w()?;
-        ms.insert(module_name.to_string(), cuda_module);
-        Ok(CudaFunc::new(func, self.stream.clone()))
+        let (function, _) = self.resolve_cuda_image(
+            CudaImageKeyRef::Custom(module_name),
+            fn_name,
+            || (),
+            || self.load_cuda_image_entry(ptx.into(), fn_name),
+        )?;
+        Ok(function)
     }
 
-    /// Common driver admission for built-in and verified external images.
+    /// Common driver admission for built-in, custom and verified external images.
     fn load_cuda_image_entry(
         &self,
         image: cudarc::nvrtc::Ptx,
@@ -810,8 +801,6 @@ impl CudaDevice {
         rows: u32,
         batch: u32,
         padded: u32,
-        warp: i32,
-        limit: i32,
     ) -> Result<(
         String,
         cudarc::driver::LaunchConfig,
@@ -821,7 +810,7 @@ impl CudaDevice {
             .dkr_s31
             .as_ref()
             .ok_or_else(|| crate::Error::Msg("external MMQ not selected".into()))?;
-        packages.mmq_configs(codec, rows, batch, padded, warp, limit)
+        packages.mmq_configs(&self.context, codec, rows, batch, padded)
     }
 
     #[cfg(feature = "cuda-dkr-catalog")]
@@ -938,7 +927,6 @@ impl CudaDevice {
             dkr_image_mode,
             #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
             bf16_matmul_route,
-            custom_modules: Arc::new(std::sync::RwLock::new(HashMap::new())),
             seed_value: Arc::new(RwLock::new(299792458)),
         })
     }
@@ -1364,6 +1352,40 @@ impl BackendDevice for CudaDevice {
 
     fn synchronize(&self) -> Result<()> {
         self.stream.synchronize().map_err(crate::Error::wrap)?;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(feature = "cuda-kernel-catalog")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn custom_ptx_admission_and_entry_cache() -> Result<()> {
+        const PTX: &str = ".version 6.0\n.target sm_50\n.address_size 64\n\
+            .visible .entry first() { ret; }\n\
+            .visible .entry second() { ret; }\n";
+        let device = CudaDevice::new(0)?;
+        let name = "custom_cache_test";
+        assert!(device
+            .get_or_load_custom_func("missing", name, PTX)
+            .is_err());
+        assert!(device.images.read().unwrap().is_empty());
+        device.get_or_load_custom_func("first", name, PTX)?;
+        // Once bound, the original PTX continues to supply uncached entries.
+        device.get_or_load_custom_func("second", name, "invalid PTX")?;
+        assert!(device
+            .get_or_load_custom_func("missing", name, PTX)
+            .is_err());
+        device
+            .clone()
+            .get_or_load_custom_func("first", name, "invalid PTX")?;
+        let images = device.images.read().unwrap();
+        let image = images
+            .get(&CudaImageKeyRef::Custom(name) as &dyn CacheKeyIdentity)
+            .unwrap();
+        assert_eq!(image.functions.len(), 2);
         Ok(())
     }
 }

@@ -107,8 +107,10 @@ prefill is a separate migration and must not keep the dense switch alive.
 Traditional built-in PTX and admitted native/typed PTX or CUBIN use the same
 driver-loading and per-context module/entry cache. Its keys keep built-in,
 native and typed artifacts separate and include the verified target and
-representation digests when applicable. Custom PTX passed by a caller keeps
-its separate name-based compatibility API. The canonical
+representation digests when applicable. Caller-supplied PTX keeps its
+name-based API and a separate key namespace, but now shares the module and
+entry cache. The first successful load binds the name to the module for that
+device; use a different name for different PTX. The canonical
 `cuda-kernel-catalog` feature also exposes the typed transport, without
 allowing the typed-only compatibility alias to bypass native catalogue
 admission. Transformers and PyO3 forward the canonical feature; historical

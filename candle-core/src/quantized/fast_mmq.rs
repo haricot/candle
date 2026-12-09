@@ -280,24 +280,6 @@ mod external {
     }
 
     fn prepare(dev: &CudaDevice, key: Key) -> Result<Plan> {
-        use cudarc::driver::{result, sys};
-        let stream = dev.cuda_stream();
-        let context = stream.context();
-        let cu = context.cu_device();
-        let limit = unsafe {
-            result::device::get_attribute(
-                cu,
-                sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
-            )
-        }
-        .w()?;
-        let warp = unsafe {
-            result::device::get_attribute(
-                cu,
-                sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE,
-            )
-        }
-        .w()?;
         let codec = match key.dtype {
             GgmlDType::Q4_0 => "q4_0",
             GgmlDType::Q4_1 => "q4_1",
@@ -316,14 +298,8 @@ mod external {
             DsLayout::DS4 => "DS4",
             DsLayout::D2S6 => "D2S6",
         };
-        let (matrix_key, qcfg, mcfg) = dev.dkr_mmq_configs(
-            codec,
-            key.rows as u32,
-            key.batch as u32,
-            key.padded as u32,
-            warp,
-            limit,
-        )?;
+        let (matrix_key, qcfg, mcfg) =
+            dev.dkr_mmq_configs(codec, key.rows as u32, key.batch as u32, key.padded as u32)?;
         let quant = dev.dkr_mmq_func("mmq_quantize", layout)?;
         let mat = dev.dkr_mmq_func(&format!("mmq_instance_{codec}"), &matrix_key)?;
         Ok(Plan {
