@@ -71,4 +71,9 @@ jobs:
       - run: apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl pkg-config
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - run: cargo check -p candle-nn --tests --features cuda
-      - run: cargo test --manifest-path candle-kernels/Cargo.toml --lib moe_
+      - name: Check generated PTX ABI
+        run: |
+          test -f "$CUDA_HOME/lib64/libcudart.so"
+          export LIBRARY_PATH="$CUDA_HOME/lib64${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cargo test --manifest-path candle-kernels/Cargo.toml --lib moe_
