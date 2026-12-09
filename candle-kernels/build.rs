@@ -62,34 +62,6 @@ fn main() -> Result<()> {
             .write(out_dir.join("moe_align_ptx.rs"))?;
     }
 
-    if compute_cap >= 70 {
-        let mut wmma = KernelBuilder::new()
-            .compute_cap(compute_cap)
-            .source_files(["src/moe/moe_wmma.cu"])
-            .watch(["src/moe/moe_utils.cuh"])
-            .arg("--expt-relaxed-constexpr")
-            .arg("-std=c++17")
-            .arg("-O3")
-            .arg("-DCANDLE_DENSE_WMMA_PTX");
-        if compute_cap < 80 {
-            wmma = wmma.arg("-DNO_BF16_KERNEL");
-        }
-        wmma.build_ptx()?.write(out_dir.join("moe_wmma_ptx.rs"))?;
-        let mut gguf = KernelBuilder::new()
-            .compute_cap(compute_cap)
-            .source_files(["src/moe/moe_wmma_gguf.cu"])
-            .watch(["src/moe/gguf.cuh"])
-            .arg("--expt-relaxed-constexpr")
-            .arg("-std=c++17")
-            .arg("-O3")
-            .arg("-DCANDLE_GGUF_WMMA_PTX");
-        if compute_cap < 80 {
-            gguf = gguf.arg("-DNO_BF16_KERNEL");
-        }
-        gguf.build_ptx()?
-            .write(out_dir.join("moe_wmma_gguf_ptx.rs"))?;
-    }
-
     // Traditional producer only: native catalogue returned above.
     let mut moe_sources = vec![
         "src/moe/moe_gguf.cu",

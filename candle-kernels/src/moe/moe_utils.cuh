@@ -1,7 +1,6 @@
 #undef __CUDA_FP8_TYPES_EXIST__
 #include <cuda.h>
 #include <cuda_runtime.h>
-#ifndef CANDLE_DENSE_WMMA_PTX
 #include <thrust/device_ptr.h>
 #include <thrust/scan.h>
 #include <thrust/execution_policy.h>
@@ -79,15 +78,9 @@ static void calculate_expert_offsets(
 }
 
 
-#endif // !CANDLE_DENSE_WMMA_PTX
-
 // This performs an EXCLUSIVE scan: [c0, c1] -> [0, c0, c0+c1]
 // Assumptions: num_experts <= 1024 (fits in one block)
-#ifdef CANDLE_DENSE_WMMA_PTX
-extern "C" __global__ void candle_wmma_decode_scan(
-#else
 static __global__ void expert_prefix_sum_kernel(
-#endif
     const int32_t* __restrict__ counts,
     int32_t* __restrict__ offsets,
     int num_experts
@@ -132,7 +125,6 @@ static __global__ void expert_prefix_sum_kernel(
     }
 }
 
-#ifndef CANDLE_DENSE_WMMA_PTX
 static void calculate_expert_offsets_light(
     const int32_t* d_expert_ids,
     int size_m,
@@ -170,12 +162,23 @@ static void calculate_expert_offsets_light(
     );
 }
 
-#endif // !CANDLE_DENSE_WMMA_PTX
-
 namespace vllm_rs {
 
+inline __device__ uint16_t float_to_half(float f) {
+  union {
+    uint32_t u32;
+    uint16_t u16[2];
+  } tmp;
+#ifndef USE_ROCM
+  asm volatile("cvt.rn.f16.f32 %0, %1;\n" : "=h"(tmp.u16[0]) : "f"(f));
+#else
+  asm volatile("v_cvt_f16_f32 %0, %1;\n" : "=v"(tmp.u32) : "v"(f));
+#endif
+  return tmp.u16[0];
+}
+
 inline __device__ void from_float(half& dst, float src) {
-  dst = __float2half_rn(src);
+  dst = static_cast<half>(float_to_half(src));
 }
 
 inline __device__ void from_float(__nv_bfloat16& dst, float src) {

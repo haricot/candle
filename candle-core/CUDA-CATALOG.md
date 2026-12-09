@@ -58,33 +58,16 @@ declaration-only V2 fixture in-tree; the fixture is not a deployable
 catalogue. Admission checks reject missing, old, unknown or malformed
 metadata and changed image bytes. No GPU execution is implied.
 
-### WMMA dispatch and qualification
+### MoE dispatch
 
-Ordinary CUDA uses driver-loaded PTX for dense
-WMMA prefill and decode and for GGUF WMMA prefill. There is no runtime pilot
-switch or silent fallback. The conventional producer still builds the kernel
-images. The dense 16×16 prefill / 8×32 decode tiles and the GGUF 32×32 tile are
-unchanged. Pre-Volta SIMT, GGUF decode and existing catalogue images keep
-their launch contracts. A build targeting SM70 exposes FP16 WMMA only;
-SM80+ builds additionally expose BF16.
+Ordinary CUDA uses the static WMMA launchers for dense MoE prefill and decode
+and for GGUF MoE prefill. WMMA supports FP16 on SM70 and later targets, and
+BF16 on SM80 and later targets. Pre-Volta FP16 uses SIMT, and GGUF decode
+uses the conventional SIMT launcher. CI checks the static launcher linkage
+for SM70 and SM80 without a GPU.
 
-The static WMMA launchers are reference controls, not production dispatch
-alternatives in Candle NN. Keep them available for direct comparison until
-physical results demonstrate bit-exact outputs, no statistically significant
-P50 slowdown and at most **3%** warm P95 slowdown for every measured shape.
-The threshold is an experimental tolerance. Measure cold module/entry
-admission on an empty Candle cache separately (the driver JIT cache is not
-controlled). Also check prefix offsets against an independent integer CPU
-scan. Repeat noisy or inconclusive timings on stable clocks with the same
-driver/toolkit and record the per-shape results before deleting the controls
-or claiming upstream qualification.
-
-```sh
-cargo test --release -p candle-nn --features cuda --lib wmma_dense_ -- --ignored --nocapture --test-threads=1
-cargo test --release -p candle-nn --features cuda --lib wmma_gguf_ -- --ignored --nocapture --test-threads=1
-```
-
-Compile and PTX ABI checks on SM70/SM80 in CI do not execute CUDA kernels.
+Catalogue mode dispatches MoE through the routed launch recipes in the V2
+manifest. It loads the verified images without linking the static MoE archive.
 
 ### CUDA loading and caching
 
@@ -101,25 +84,3 @@ and PyO3 forward the same feature.
 The Rust package `candle-kernel-catalog` contains the image registry and typed launch recipes
 shared by the build verifier and runtime. It does not contain a CUDA
 architecture profile. The CPU build does not use this verifier.
-
-### GGUF WMMA prefill coverage
-
-The GGUF prefill tests exercise Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K.
-They compare the FP32 output bits across multiple quantization blocks, a
-partial output tile, and weighted and unweighted routes. A separate Q8_0 case
-checks each launcher against an exactly representable CPU projection. Both timed paths
-start from FP32 activations and include the cast to FP16 or BF16.
-Each codec and dtype is timed at 32 and 128 tokens with the paired P50 and
-3% warm P95 criteria above. Dense and GGUF are evaluated separately.
-The static GGUF launcher is called directly only by the comparison tests.
-The static and PTX timings compare launch paths within one revision. Keep a
-baseline timing from the previous revision when assessing a shared kernel change.
-
-To collect both sets on one idle target, run the following in the checkout
-without a dispatch override. Keep the output from each machine with the
-revision. The tests check the compiled PTX target against the physical device.
-
-```sh
-git rev-parse HEAD && nvcc --version && nvidia-smi --query-gpu=name,driver_version --format=csv &&
-  cargo test --release -p candle-nn --features cuda --lib moe::wmma_ -- --ignored --nocapture --test-threads=1
-```

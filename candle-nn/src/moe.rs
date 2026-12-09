@@ -3,12 +3,6 @@
 mod catalogue;
 #[cfg(feature = "cutile")]
 pub mod cutile;
-#[cfg(test)]
-mod wmma_benchmark;
-#[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
-mod wmma_gguf_ptx;
-#[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
-mod wmma_ptx;
 #[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
 use candle::cuda_backend::kernels::{
     ffi,
@@ -27,31 +21,6 @@ pub fn moe_gemm(
     experts_ids: &Tensor,
     topk: usize,
     is_prefill: bool,
-) -> Result<Tensor> {
-    moe_gemm_impl(
-        input,
-        weights,
-        topk_weights,
-        sorted_token_ids,
-        experts_ids,
-        topk,
-        is_prefill,
-        #[cfg(all(test, not(feature = "cuda-kernel-catalog")))]
-        false,
-    )
-}
-
-#[cfg(feature = "cuda")]
-#[cfg_attr(test, allow(clippy::too_many_arguments))]
-fn moe_gemm_impl(
-    input: &Tensor,
-    weights: &Tensor,
-    topk_weights: &Option<Tensor>,
-    sorted_token_ids: &Tensor,
-    experts_ids: &Tensor,
-    topk: usize,
-    is_prefill: bool,
-    #[cfg(all(test, not(feature = "cuda-kernel-catalog")))] reference: bool,
 ) -> Result<Tensor> {
     #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::cuda_backend::cudarc::driver::DevicePtr;
@@ -167,29 +136,24 @@ fn moe_gemm_impl(
                         );
                     }
                 }
-                MoeBackend::Wmma => {
-                    #[cfg(test)]
-                    ffi::moe_gemm_wmma(
-                        input.device_ptr(input.stream()).0 as *const c_void,
-                        weights.device_ptr(weights.stream()).0 as *const c_void,
-                        sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
-                        experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
-                        topk_weights_ptr,
-                        output.device_ptr(output.stream()).0 as *mut c_void,
-                        expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32,
-                        expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32,
-                        num_experts as i32,
-                        topk as i32,
-                        size_m as i32,
-                        size_n as i32,
-                        size_k as i32,
-                        data_type,
-                        is_prefill,
-                        stream,
-                    );
-                    #[cfg(not(test))]
-                    candle::bail!("internal MoE dispatch error: WMMA must use the driver launcher");
-                }
+                MoeBackend::Wmma => ffi::moe_gemm_wmma(
+                    input.device_ptr(input.stream()).0 as *const c_void,
+                    weights.device_ptr(weights.stream()).0 as *const c_void,
+                    sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
+                    experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
+                    topk_weights_ptr,
+                    output.device_ptr(output.stream()).0 as *mut c_void,
+                    expert_counts.device_ptr(expert_counts.stream()).0 as *mut i32,
+                    expert_offsets.device_ptr(expert_offsets.stream()).0 as *mut i32,
+                    num_experts as i32,
+                    topk as i32,
+                    size_m as i32,
+                    size_n as i32,
+                    size_k as i32,
+                    data_type,
+                    is_prefill,
+                    stream,
+                ),
             }
         }
 
@@ -224,37 +188,6 @@ fn moe_gemm_impl(
     }
     #[cfg(not(feature = "cuda-kernel-catalog"))]
     {
-        #[cfg(not(test))]
-        let reference = false;
-        // The conventional build still produces the same PTX; the shared
-        // driver cache is the production path for WMMA on this branch.
-        if !reference {
-            match input.dtype() {
-                DType::F16 if compiled_moe_backend(0) == Some(MoeBackend::Wmma) => {
-                    return wmma_ptx::launch::<f16>(
-                        input,
-                        weights,
-                        topk_weights,
-                        sorted_token_ids,
-                        experts_ids,
-                        topk,
-                        is_prefill,
-                    )
-                }
-                DType::BF16 if compiled_moe_backend(1) == Some(MoeBackend::Wmma) => {
-                    return wmma_ptx::launch::<bf16>(
-                        input,
-                        weights,
-                        topk_weights,
-                        sorted_token_ids,
-                        experts_ids,
-                        topk,
-                        is_prefill,
-                    )
-                }
-                _ => {} // Pascal/SIMT and unsupported dtypes keep their current route.
-            }
-        }
         match input.dtype() {
             DType::F16 => cuda_fwd::<f16>(
                 input,
@@ -306,40 +239,13 @@ pub fn moe_gemm_gguf(
     is_prefill: bool,
     dtype: candle::DType,
 ) -> Result<Tensor> {
-    moe_gemm_gguf_impl(
-        input,
-        weights,
-        topk_weights,
-        sorted_token_ids,
-        experts_ids,
-        topk,
-        is_prefill,
-        dtype,
-        #[cfg(all(test, not(feature = "cuda-kernel-catalog")))]
-        false,
-    )
-}
-
-#[cfg(feature = "cuda")]
-#[allow(clippy::too_many_arguments)]
-fn moe_gemm_gguf_impl(
-    input: &Tensor,
-    weights: &QTensor,
-    topk_weights: &Option<Tensor>,
-    sorted_token_ids: &Tensor,
-    experts_ids: &Tensor,
-    topk: usize,
-    is_prefill: bool,
-    dtype: candle::DType,
-    #[cfg(all(test, not(feature = "cuda-kernel-catalog")))] reference: bool,
-) -> Result<Tensor> {
     #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::cuda_backend::cudarc::driver::DevicePtr;
     #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::quantized::GgmlDType;
     #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::DType;
-    #[cfg(all(test, not(feature = "cuda-kernel-catalog")))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use half::{bf16, f16};
 
     #[allow(clippy::too_many_arguments)]
@@ -351,8 +257,8 @@ fn moe_gemm_gguf_impl(
         sorted_token_ids: &Tensor,
         experts_ids: &Tensor,
         topk: usize,
-        #[cfg(test)] is_prefill: bool,
-        #[cfg(test)] dtype: DType,
+        is_prefill: bool,
+        dtype: DType,
     ) -> Result<Tensor> {
         let (mut size_m, size_k) = input.dims2()?;
         if topk_weights.is_none() {
@@ -414,7 +320,6 @@ fn moe_gemm_gguf_impl(
 
         assert!(size_k % 8 == 0, "size_k must divisible by 8");
         unsafe {
-            #[cfg(test)]
             if is_prefill
                 && matches!(
                     compiled_moe_backend(if dtype == DType::BF16 { 1 } else { 0 }),
@@ -453,37 +358,29 @@ fn moe_gemm_gguf_impl(
                 ) {
                     candle::bail!("WMMA GGUF prefill unavailable in this build");
                 }
-                return Ok(Tensor::from_storage(
-                    candle::Storage::Cuda(candle::CudaStorage::wrap_cuda_slice(
-                        output,
-                        dev.clone(),
-                    )),
-                    (size_m, size_n),
-                    BackpropOp::none(),
-                    false,
-                ));
-            }
-            let (input, _) = input.storage_and_layout();
-            let input = match &*input {
-                candle::Storage::Cuda(c) => c.as_cuda_slice::<f32>()?,
-                _ => candle::bail!("input must be a cuda tensor"),
-            };
+            } else {
+                let (input, _) = input.storage_and_layout();
+                let input = match &*input {
+                    candle::Storage::Cuda(c) => c.as_cuda_slice::<f32>()?,
+                    _ => candle::bail!("input must be a cuda tensor"),
+                };
 
-            ffi::moe_gemm_gguf(
-                input.device_ptr(input.stream()).0 as *const f32, // [size_m or size_m/topk, size_k]
-                weight_ptr as *const c_void,                      // [num_experts, size_n, size_k]
-                sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
-                experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
-                topk_weights_ptr,
-                output.device_ptr(output.stream()).0 as *mut c_void, // [size_m, size_n]
-                num_experts as i32,
-                topk as i32,
-                size_m as i32,
-                size_n as i32,
-                size_k as i32,
-                gguf_dtype as i32, // Q8_0: 0, Q4K: 1, Q2K: 2, Q3k: 3,  Q5K: 4, Q6K: 5 (for weight)
-                stream,
-            );
+                ffi::moe_gemm_gguf(
+                    input.device_ptr(input.stream()).0 as *const f32, // [size_m or size_m/topk, size_k]
+                    weight_ptr as *const c_void, // [num_experts, size_n, size_k]
+                    sorted_token_ids.device_ptr(sorted_token_ids.stream()).0 as *const i32,
+                    experts_ids.device_ptr(experts_ids.stream()).0 as *const i32,
+                    topk_weights_ptr,
+                    output.device_ptr(output.stream()).0 as *mut c_void, // [size_m, size_n]
+                    num_experts as i32,
+                    topk as i32,
+                    size_m as i32,
+                    size_n as i32,
+                    size_k as i32,
+                    gguf_dtype as i32, // Q8_0: 0, Q4K: 1, Q2K: 2, Q3k: 3,  Q5K: 4, Q6K: 5 (for weight)
+                    stream,
+                );
+            }
         }
 
         let output = candle::CudaStorage::wrap_cuda_slice(output, dev.clone());
@@ -519,26 +416,6 @@ fn moe_gemm_gguf_impl(
         if input.dtype() != DType::F32 {
             candle::bail!("moe_gemm_gguf only accepts f32 inputs");
         }
-        #[cfg(not(test))]
-        let reference = false;
-        if !reference
-            && is_prefill
-            && matches!(
-                compiled_moe_backend(if dtype == DType::BF16 { 1 } else { 0 }),
-                Some(MoeBackend::Wmma)
-            )
-        {
-            return wmma_gguf_ptx::prefill(
-                input,
-                weights,
-                topk_weights,
-                sorted_token_ids,
-                experts_ids,
-                topk,
-                dtype,
-            );
-        }
-        // Decode and pre-Volta GGUF keep their original SIMT dispatcher.
         cuda_fwd(
             input,
             weights,
@@ -546,9 +423,7 @@ fn moe_gemm_gguf_impl(
             sorted_token_ids,
             experts_ids,
             topk,
-            #[cfg(test)]
             is_prefill,
-            #[cfg(test)]
             dtype,
         )
     }

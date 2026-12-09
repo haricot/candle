@@ -23,11 +23,9 @@ pub enum Id {
     Ternary,
     Unary,
     MoeAlign,
-    MoeWmma,
-    MoeWmmaGguf,
 }
 
-pub const ALL_IDS: [Id; 14] = [
+pub const ALL_IDS: [Id; 12] = [
     Id::Affine,
     Id::Binary,
     Id::Cast,
@@ -40,8 +38,6 @@ pub const ALL_IDS: [Id; 14] = [
     Id::Ternary,
     Id::Unary,
     Id::MoeAlign,
-    Id::MoeWmma,
-    Id::MoeWmmaGguf,
 ];
 
 pub struct Module {
@@ -111,33 +107,6 @@ pub const MOE_ALIGN: Module = Module {
     ptx: None,
 };
 
-#[cfg(candle_moe_wmma)]
-mod moe_wmma_ptx {
-    include!(concat!(env!("OUT_DIR"), "/moe_wmma_ptx.rs"));
-}
-
-/// Dense WMMA PTX for the traditional producer, never built on Pascal.
-pub const MOE_WMMA: Module = Module {
-    index: module_index(Id::MoeWmma),
-    #[cfg(candle_moe_wmma)]
-    ptx: Some(moe_wmma_ptx::MOE_WMMA),
-    #[cfg(not(candle_moe_wmma))]
-    ptx: None,
-};
-
-#[cfg(candle_moe_wmma)]
-mod moe_wmma_gguf_ptx {
-    include!(concat!(env!("OUT_DIR"), "/moe_wmma_gguf_ptx.rs"));
-}
-/// Modern WMMA GGUF prefill, distinct from the native Pascal DP4A catalogue.
-pub const MOE_WMMA_GGUF: Module = Module {
-    index: module_index(Id::MoeWmmaGguf),
-    #[cfg(candle_moe_wmma)]
-    ptx: Some(moe_wmma_gguf_ptx::MOE_WMMA_GGUF),
-    #[cfg(not(candle_moe_wmma))]
-    ptx: None,
-};
-
 /// Build-time evidence: no static PTX payload is linked in the decoupled mode.
 pub const BUILTIN_PTX_ENABLED: bool = cfg!(candle_builtin_ptx);
 
@@ -160,16 +129,14 @@ mod tests {
         assert_eq!(BUILTIN_PTX_ENABLED, expected);
         assert_eq!(STATIC_FFI_ENABLED, expected);
         assert_eq!(MOE_ALIGN.index(), modules.len());
-        assert_eq!(MOE_WMMA.index(), modules.len() + 1);
-        assert_eq!(ALL_IDS.len(), modules.len() + 3);
-        assert_eq!(MOE_WMMA.static_ptx().is_some(), cfg!(candle_moe_wmma));
+        assert_eq!(ALL_IDS.len(), modules.len() + 1);
         assert_eq!(
             MOE_ALIGN.static_ptx().is_some(),
             expected && cfg!(feature = "cutile")
         );
     }
 
-    #[cfg(any(feature = "cutile", candle_moe_wmma))]
+    #[cfg(feature = "cutile")]
     fn widths(ptx: &str, name: &str) -> Vec<u32> {
         let signature = ptx.split_once(&format!(".entry {name}(")).unwrap().1;
         let (params, _) = signature.split_once(')').unwrap();
@@ -189,50 +156,11 @@ mod tests {
 
     #[cfg(candle_moe_wmma)]
     #[test]
-    fn moe_dense_wmma_ptx_entry_widths_and_target() {
-        let ptx = MOE_WMMA.ptx();
-        let launch = [64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32];
-        assert_eq!(widths(ptx, "candle_wmma_decode_count"), [64, 64, 32, 32]);
-        assert_eq!(widths(ptx, "candle_wmma_decode_scan"), [64, 64, 32]);
-        assert_eq!(widths(ptx, "candle_wmma_scan_tiles"), [64, 64, 64, 32]);
-        assert_eq!(widths(ptx, "candle_wmma_add_tiles"), [64, 64, 32]);
-        assert_eq!(widths(ptx, "candle_wmma_decode_f16"), launch);
-        assert_eq!(widths(ptx, "candle_wmma_prefill_f16"), launch);
-        let cc: u32 = env!("CANDLE_CUDA_COMPUTE_CAP").parse().unwrap();
-        assert_eq!(
-            ptx.lines()
-                .filter(|line| line.starts_with(".target "))
-                .count(),
-            1
-        );
-        assert!(ptx.contains(&format!(".target sm_{cc}")));
-        if cc >= 80 {
-            assert_eq!(widths(ptx, "candle_wmma_decode_bf16"), launch);
-            assert_eq!(widths(ptx, "candle_wmma_prefill_bf16"), launch);
-        } else {
-            assert!(!ptx.contains(".entry candle_wmma_decode_bf16("));
-            assert!(!ptx.contains(".entry candle_wmma_prefill_bf16("));
-        }
-    }
-
-    #[cfg(candle_moe_wmma)]
-    #[test]
-    fn moe_gguf_wmma_entry_abi() {
-        let ptx = MOE_WMMA_GGUF.ptx();
-        let has_bf16 = env!("CANDLE_CUDA_COMPUTE_CAP").parse::<u32>().unwrap() >= 80;
-        for codec in ["q8_0", "q4_k", "q2_k", "q3_k", "q5_k", "q6_k"] {
-            for (ty, present) in [("f16", true), ("bf16", has_bf16)] {
-                let name = format!("candle_gguf_wmma_{codec}_{ty}");
-                if present {
-                    assert_eq!(
-                        widths(ptx, &name),
-                        [64, 64, 64, 64, 64, 64, 32, 32, 32, 32, 32]
-                    );
-                } else {
-                    assert!(!ptx.contains(&name));
-                }
-            }
-        }
+    fn moe_static_wmma_launchers_link() {
+        // Keep both references live so the host linker resolves the CUDA
+        // launchers without running them on CI.
+        std::hint::black_box(ffi::moe_gemm_wmma as *const ());
+        std::hint::black_box(ffi::moe_gemm_gguf_prefill as *const ());
     }
 
     #[cfg(feature = "cutile")]

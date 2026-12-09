@@ -51,8 +51,6 @@ fn catalogue_builtin_ptx_omitted() {
         kernels::TERNARY,
         kernels::UNARY,
         kernels::MOE_ALIGN,
-        kernels::MOE_WMMA,
-        kernels::MOE_WMMA_GGUF,
     ];
     assert_eq!(modules.len(), kernels::ALL_IDS.len());
     for (index, module) in modules.iter().enumerate() {

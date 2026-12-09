@@ -78,8 +78,8 @@ jobs:
           cargo check -p candle-nn --features cuda-kernel-telemetry
           cargo check -p candle-nn --features cuda-kernel-catalog,cuda-kernel-telemetry
 
-  wmma-abi:
-    name: WMMA PTX ABI (SM${{ matrix.cc }}, no GPU)
+  static-moe:
+    name: Static CUDA MoE (SM${{ matrix.cc }}, no GPU)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -108,7 +108,7 @@ jobs:
           exit 1
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - run: cargo check -p candle-nn --tests --features cuda
-      - name: Check generated PTX ABI
+      - name: Check static MoE linkage and target selection
         run: |
           test -f "$CUDA_HOME/lib64/libcudart.so"
           export LIBRARY_PATH="$CUDA_HOME/lib64${LIBRARY_PATH:+:$LIBRARY_PATH}"
