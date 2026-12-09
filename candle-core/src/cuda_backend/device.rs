@@ -802,7 +802,7 @@ impl CudaDevice {
     ) -> Result<Self> {
         #[cfg(feature = "cuda-kernel-catalog")]
         let dkr_s31 = Arc::new(dkr_s31::ExternalModules::from_env(&context)?.ok_or_else(|| {
-            crate::Error::Msg("cuda-kernel-catalog requires a verified native catalogue (CANDLE_DKR_S31_DIR or DKR_EMBED_NATIVE_DIR)".into())
+            crate::Error::Msg("cuda-kernel-catalog requires a verified native catalogue (CANDLE_CUDA_KERNEL_CATALOG_DIR or DKR_EMBED_NATIVE_DIR)".into())
         })?);
         #[cfg(feature = "cuda-kernel-catalog")]
         let dkr_image_mode = {

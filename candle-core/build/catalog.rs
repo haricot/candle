@@ -8,49 +8,30 @@ mod catalog_build_policy;
 mod cubin_inventory;
 #[path = "../src/cuda_backend/dkr_native_catalog.rs"]
 mod native_catalog;
-#[path = "../src/cuda_backend/dkr_s55b_build.rs"]
-mod neutral_recipe_build;
 #[path = "catalog_s31.rs"]
 mod s31_companions;
 
 const EMBED_ENV: &str = "DKR_EMBED_NATIVE_DIR";
 const CUBIN_ENV: &str = "DKR_EMBED_CUBIN_DIR";
-const MMQ_ENV: &str = "DKR_EMBED_S55_MMQ_DIR";
-const RECIPES_ENV: &str = "DKR_EMBED_S55B_RECIPES_DIR";
-const CUDAFORGE_ENV: &str = "DKR_EMBED_S55C_CUDAFORGE_DIR";
 const MAX_CUBIN_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
-    use catalog_build_policy::{Deployment, Inputs};
-    for name in [CUBIN_ENV, MMQ_ENV, RECIPES_ENV, CUDAFORGE_ENV] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
-    let inputs = Inputs {
-        native: env::var_os(EMBED_ENV).is_some(),
-        cubin: env::var_os(CUBIN_ENV).is_some(),
-        mmq: env::var_os(MMQ_ENV).is_some(),
-        recipes: env::var_os(RECIPES_ENV).is_some(),
-        attestation: env::var_os(CUDAFORGE_ENV).is_some(),
-    };
-    let Deployment {
-        sealed: strict,
-        cubin: cubin_enabled,
-        attested: cudaforge_catalogue,
-    } = Deployment::select(inputs)?;
-    let (neutral_mmq, neutral_recipes) = (inputs.mmq, inputs.recipes);
+    println!("cargo:rerun-if-env-changed={CUBIN_ENV}");
+    let native_root = env::var_os(EMBED_ENV).map(PathBuf::from);
+    let cubin_root = env::var_os(CUBIN_ENV).map(PathBuf::from);
+    let strict = native_root.is_some();
+    let cubin_enabled = cubin_root.is_some();
+    catalog_build_policy::validate_image_inputs(strict, cubin_enabled)?;
+    let companions = s31_companions::configure(strict, cubin_enabled)?;
     for (name, enabled) in [
         ("candle_dkr_sealed", strict),
         ("candle_dkr_cubin", cubin_enabled),
-        ("candle_dkr_attested", cudaforge_catalogue),
-        ("candle_dkr_mmq", neutral_mmq),
-        ("candle_dkr_recipes", neutral_recipes),
     ] {
         if enabled {
             println!("cargo:rustc-cfg={name}");
         }
     }
-    println!("cargo:rerun-if-changed=src/cuda_backend/dkr_s55b_build.rs");
-    println!("cargo:rerun-if-changed=build/catalog_s31.rs");
+    println!("cargo:rerun-if-changed=build/catalog.rs");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_cubin_inventory.rs");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_catalog_build_policy.rs");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_native_catalog/s31_v1_packages.rs");
@@ -59,10 +40,7 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let mut rows = Vec::new();
     let mut cubin_rows = Vec::new();
-    let cubin_input: Option<(PathBuf, serde_json::Value)> = if cubin_enabled {
-        let p = PathBuf::from(
-            env::var_os(CUBIN_ENV).ok_or("CUBIN deployment requires DKR_EMBED_CUBIN_DIR")?,
-        );
+    let cubin_input = if let Some(p) = cubin_root {
         if !p.is_absolute() {
             return Err("DKR_EMBED_CUBIN_DIR must be absolute".into());
         }
@@ -90,8 +68,7 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     let mut fp4_literal = "None".to_owned();
     let mut bf16_literal = "None".to_owned();
     let mut routed_literal = "None".to_owned();
-    if let Some(root) = env::var_os(EMBED_ENV) {
-        let root = PathBuf::from(root);
+    if let Some(root) = native_root {
         if strict && !root.is_absolute() {
             return Err(
                 "DKR_EMBED_NATIVE_DIR must be absolute in sealed CUDA catalogue mode".into(),
@@ -103,7 +80,7 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         println!("cargo:rerun-if-changed={}", root.display());
         let catalog = native_catalog::NativeCatalog::load(&root)?;
         catalog_target = Some(catalog.target_cc());
-        companion_profile = Some(catalog.recipe);
+        companion_profile = Some((catalog.recipe, root.clone()));
         families.extend(catalog.families().iter().cloned());
         if let Some((_, manifest)) = &cubin_input {
             cubin_inventory::validate_inventory(manifest, catalog.target_cc(), catalog.families())?;
@@ -175,13 +152,13 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     match companion_profile {
-        Some(native_catalog::NativeRecipe::S31NativeV1) => s31_companions::embed(
+        Some((native_catalog::NativeRecipe::S31NativeV1, root)) => s31_companions::embed(
             &out,
+            &root,
+            &companions,
+            cubin_input.as_ref().map(|(dir, _)| dir.as_path()),
             catalog_target.ok_or("missing native catalogue target")?,
             rows.len(),
-            neutral_mmq,
-            neutral_recipes,
-            cudaforge_catalogue,
         )?,
         None => s31_companions::emit_missing_tables(&out, false, false)?,
     }

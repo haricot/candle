@@ -1,0 +1,52 @@
+name: CUDA catalogue compatibility
+
+on:
+  push:
+    branches: [feature/dkr-upstream]
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - 'candle-core/**'
+      - 'candle-kernels/**'
+      - 'candle-nn/**'
+      - 'candle-kernel-catalog/**'
+      - 'dkr-kernel-registry/**'
+      - 'tools/dkr-s31-builder/**'
+      - 'tools/ci/check-cuda-catalog.sh'
+      - '.github/workflows/cuda-catalog-compat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  host:
+    name: CPU and catalogue contracts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - run: cargo check -p candle-nn --no-default-features
+      - run: cargo test -p dkr-kernel-registry
+      - run: cargo test -p candle-core --test dkr_cubin_inventory
+      - run: cargo test --manifest-path tools/dkr-s31-builder/Cargo.toml
+
+  compile:
+    name: Traditional CUDA and sealed V1 (no GPU)
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.9.1-devel-ubuntu24.04@sha256:020bc241a628776338f4d4053fed4c38f6f7f3d7eb5919fecb8de313bb8ba47c
+    env:
+      CUDA_HOME: /usr/local/cuda
+      CUDA_TOOLKIT_PATH: /usr/local/cuda
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl pkg-config
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - run: bash tools/ci/check-cuda-catalog.sh

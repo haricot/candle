@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use candle_kernels::dkr_s31_contract as contract;
 #[path = "dkr_native_catalog.rs"]
 mod native_catalog;
+#[path = "dkr_catalog_runtime_source.rs"]
+mod runtime_source;
 use crate::cuda_backend::bf16_recipe::{self, Bf16Recipe};
 use crate::cuda_backend::routed_recipe::RoutedRecipe;
 use crate::quantized::fp4_recipe::Fp4Recipe;
@@ -98,9 +100,6 @@ impl ExternalModules {
                     crate::bail!("sealed CUDA catalogue requires embedded artifact source");
                 }
             }
-            if std::env::var_os("CANDLE_DKR_S31_DIR").is_some() {
-                crate::bail!("sealed CUDA catalogue forbids CANDLE_DKR_S31_DIR runtime override");
-            }
             if embedded::ROOT.is_none() {
                 crate::bail!("sealed CUDA catalogue missing build-verified catalogue");
             }
@@ -112,7 +111,13 @@ impl ExternalModules {
                 "filesystem".into()
             }
         });
-        let Some(root) = std::env::var_os("CANDLE_DKR_S31_DIR").or_else(|| {
+        let runtime_dir = runtime_source::runtime_directory(
+            std::env::var_os(runtime_source::CATALOG_DIR),
+            std::env::var_os(runtime_source::LEGACY_DIR),
+            cfg!(candle_dkr_sealed),
+        )
+        .map_err(|e| crate::Error::Msg(e.into()))?;
+        let Some(root) = runtime_dir.or_else(|| {
             (source == "embedded")
                 .then_some(embedded::ROOT)
                 .flatten()
@@ -198,7 +203,7 @@ impl ExternalModules {
             #[cfg(not(candle_dkr_sealed))]
             "filesystem" => {
                 if !root.is_absolute() || !root.is_dir() {
-                    crate::bail!("CANDLE_DKR_S31_DIR must be an existing absolute directory");
+                    crate::bail!("CUDA catalogue directory must be an existing absolute directory");
                 }
                 let root = root
                     .canonicalize()

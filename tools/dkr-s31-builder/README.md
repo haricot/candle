@@ -57,7 +57,7 @@ The eight original Candle translation units are compiled unchanged using cudafor
 0.1.6, the original legacy BF16/FP8/FP4 flags and SM61. The standalone builder is
 an independent Cargo workspace; its output is not a dependency of Candle's
 normal build. The new candle-core feature cuda-dkr-s31 opts into the bridge.
-Set CANDLE_DKR_S31_DIR to the absolute output directory before creating a CUDA
+Set CANDLE_CUDA_KERNEL_CATALOG_DIR to the absolute output directory before creating a CUDA
 device. With no variable, built-in modules are used. With the variable, all eight
 manifests must pass and missing/corrupt modules are errors, not silent fallbacks.
 Other Candle modules, memcpy/alloc/BLAS/cuDNN/RNG paths stay unchanged.
@@ -75,7 +75,7 @@ build/cache. Do not change CUDA_COMPUTE_CAP or run cargo clean.
 
 1. Build packages once using tools/dkr-s31-builder/Cargo.toml and --output.
 2. Compile candle-core once with cuda-dkr-s31.
-3. Run identical tensor tests with CANDLE_DKR_S31_DIR unset and set, including
+3. Run identical tensor tests with CANDLE_CUDA_KERNEL_CATALOG_DIR unset and set, including
    all supported dtypes, non-contiguous and offset layouts, broadcast, where,
    cast, const_set, copy2d, strided copy, empty tensors and device streams.
 4. Verify module-load evidence with CANDLE_DKR_TRACE=1, parity and latency.

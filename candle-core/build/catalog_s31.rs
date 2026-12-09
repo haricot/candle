@@ -1,13 +1,27 @@
 //! S3.1/S5.5 companion receipt validation. No generic image admission here.
-use super::{
-    native_catalog, neutral_recipe_build, CUBIN_ENV, CUDAFORGE_ENV, EMBED_ENV, MMQ_ENV, RECIPES_ENV,
-};
+use super::native_catalog;
 use candle_kernel_catalog::s31 as contract;
 use sha2::{Digest, Sha256};
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
+
+#[path = "catalog_s31_inputs.rs"]
+mod inputs;
+#[path = "../src/cuda_backend/dkr_s55b_build.rs"]
+mod neutral_recipe_build;
+
+pub(super) fn configure(native: bool, cubin: bool) -> Result<inputs::Inputs, &'static str> {
+    for path in [
+        "build/catalog_s31.rs",
+        "build/catalog_s31_inputs.rs",
+        "src/cuda_backend/dkr_s55b_build.rs",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let inputs = inputs::Inputs::from_env();
+    inputs.validate(native, cubin)?;
+    inputs.emit_cfg();
+    Ok(inputs)
+}
 
 const CUDAFORGE_SCHEMA: &str = "CANDLE-DKR-R124-S55C-CUDAFORGE-CATALOG-V1";
 const MMQ_SCHEMA: &str = "CANDLE-DKR-R124-S55A-MMQ-LAUNCH-V1";
@@ -34,19 +48,16 @@ pub(super) fn emit_missing_tables(
 
 pub(super) fn embed(
     out: &Path,
+    original: &Path,
+    inputs: &inputs::Inputs,
+    cubins: Option<&Path>,
     catalog_target: u32,
     family_count: usize,
-    neutral_mmq: bool,
-    neutral_recipes: bool,
-    cudaforge_catalogue: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    emit_missing_tables(out, neutral_mmq, neutral_recipes)?;
+    emit_missing_tables(out, inputs.mmq.is_some(), inputs.recipes.is_some())?;
     // S5.5a: the verified embedded manifest determines whether the
     // runtime uses an MMQ table or the historical compatibility recipe.
-    if neutral_mmq {
-        let original =
-            PathBuf::from(env::var_os(EMBED_ENV).ok_or("missing embedded native catalogue")?)
-                .canonicalize()?;
+    if let Some(meta_root) = inputs.mmq.as_deref() {
         let source_index = original.join(native_catalog::INDEX);
         // S5.1 accepts an absent index as a sealed legacy catalogue.
         // Preserve this distinction instead of generating an index inside
@@ -61,9 +72,6 @@ pub(super) fn embed(
         } else {
             "legacy-absent"
         };
-        let meta_root = PathBuf::from(
-            env::var_os(MMQ_ENV).ok_or("S5.5a requires DKR_EMBED_S55_MMQ_DIR at build time")?,
-        );
         if !meta_root.is_absolute() {
             return Err("S5.5a MMQ recipe directory must be absolute".into());
         }
@@ -208,24 +216,16 @@ pub(super) fn embed(
         fs::write(out.join("dkr_neutral_mmq.rs"), generated)?;
         println!("cargo:warning=DKR_R124_S55A_EMBEDDED_MMQ={codec_count}");
     }
-    if neutral_recipes {
-        let root = PathBuf::from(
-            env::var_os(EMBED_ENV).ok_or("S5.5b requires sealed DKR_EMBED_NATIVE_DIR")?,
-        )
-        .canonicalize()?;
-        let descriptor = PathBuf::from(
-            env::var_os(RECIPES_ENV).ok_or("S5.5b requires DKR_EMBED_S55B_RECIPES_DIR")?,
-        );
-        let mmq_dir =
-            PathBuf::from(env::var_os(MMQ_ENV).ok_or("S5.5b requires DKR_EMBED_S55_MMQ_DIR")?);
-        neutral_recipe_build::generate(&out, &root, &descriptor, &mmq_dir, catalog_target)?;
+    if let Some(descriptor) = inputs.recipes.as_deref() {
+        let mmq_dir = inputs
+            .mmq
+            .as_deref()
+            .ok_or("S5.5b requires DKR_EMBED_S55_MMQ_DIR")?;
+        neutral_recipe_build::generate(out, original, descriptor, mmq_dir, catalog_target)?;
     }
-    if cudaforge_catalogue {
+    if let Some(dir) = inputs.attestation.as_deref() {
         // Strict, cross-attested derived manifests: no runtime producer paths,
         // no text policy inferred from GPU type, no mutation of sealed inputs.
-        let dir = PathBuf::from(
-            env::var_os(CUDAFORGE_ENV).ok_or("S5.5c requires DKR_EMBED_S55C_CUDAFORGE_DIR")?,
-        );
         if !dir.is_absolute() {
             return Err("S5.5c catalogue path must be absolute".into());
         }
@@ -253,12 +253,16 @@ pub(super) fn embed(
         }
         let mmq = dir.join("mmq").canonicalize()?;
         let recipes = dir.join("recipes").canonicalize()?;
-        let runtime_mmq =
-            PathBuf::from(env::var_os(MMQ_ENV).ok_or("S5.5c missing S5.5a recipe input")?)
-                .canonicalize()?;
-        let runtime_recipes =
-            PathBuf::from(env::var_os(RECIPES_ENV).ok_or("S5.5c missing S5.5b recipe input")?)
-                .canonicalize()?;
+        let runtime_mmq = inputs
+            .mmq
+            .as_deref()
+            .ok_or("S5.5c missing S5.5a recipe input")?
+            .canonicalize()?;
+        let runtime_recipes = inputs
+            .recipes
+            .as_deref()
+            .ok_or("S5.5c missing S5.5b recipe input")?
+            .canonicalize()?;
         if mmq != runtime_mmq || recipes != runtime_recipes {
             return Err(
                 "S5.5c runtime recipe paths do not match attested Cudaforge outputs".into(),
@@ -266,9 +270,7 @@ pub(super) fn embed(
         }
         let mmq_bytes = fs::read(mmq.join("manifest.json"))?;
         let recipes_bytes = fs::read(recipes.join("manifest.json"))?;
-        let cubins =
-            PathBuf::from(env::var_os(CUBIN_ENV).ok_or("S5.5c CUBIN inventory input missing")?)
-                .canonicalize()?;
+        let cubins = cubins.ok_or("S5.5c CUBIN inventory input missing")?;
         let cubin_bytes = fs::read(cubins.join("manifest.json"))?;
         let mmq_sha = format!("{:x}", Sha256::digest(&mmq_bytes));
         let recipes_sha = format!("{:x}", Sha256::digest(&recipes_bytes));

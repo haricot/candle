@@ -5,16 +5,16 @@
 - Use `cuda-kernel-catalog` for verified native and typed images. This is the
   only catalogue feature; use it on the consuming Candle crate. Catalogue
   builds contain neither built-in PTX nor the traditional static CUDA archive.
-- Without embedded input, set `CANDLE_DKR_S31_DIR` to an absolute path to the
-  trusted native catalogue at runtime. A missing, incomplete or incompatible
-  catalogue is an error, not a request for built-in kernels.
-- To seal a catalogue at build time, set `DKR_EMBED_NATIVE_DIR`. The build
-  inputs select optional deployment capabilities: `DKR_EMBED_CUBIN_DIR` adds
-  verified CUBIN images; `DKR_EMBED_S55_MMQ_DIR` adds verified MMQ geometry;
-  `DKR_EMBED_S55B_RECIPES_DIR` adds the typed companion recipes. Adding
-  `DKR_EMBED_S55C_CUDAFORGE_DIR` requires all companion inputs and selects
-  the qualified CUBIN-first image policy. Sealed builds reject runtime
-  catalogue overrides.
+- Without embedded input, set `CANDLE_CUDA_KERNEL_CATALOG_DIR` to an absolute
+  path to the trusted native catalogue at runtime. The historical
+  `CANDLE_DKR_S31_DIR` is an alias; if both are set, use the same path in both.
+  A missing, incomplete or incompatible catalogue is an error, not a request
+  for built-in kernels.
+- To seal a catalogue at build time, set `DKR_EMBED_NATIVE_DIR`. Optional
+  `DKR_EMBED_CUBIN_DIR` adds verified CUBIN images. Sealed builds reject both
+  runtime directory variables, even when they point to the original directory.
+  The S5.5 MMQ, recipes and attestation inputs below are specific to the V1
+  adapter, not requirements for generic image admission.
 
 **Migration from old feature names:** remove `cuda-dkr-*` and
 `cuda-legacy-*` from consumers. Select either traditional `cuda` or
@@ -42,7 +42,14 @@ synthetic inventories for other targets, but a new real native catalogue
 still requires its own registered ABI adapter and qualification. Do not
 relabel a V1 SM61 bundle to make it load on a different architecture.
 
-Hardware-independent check: `cargo test -p candle-core --test dkr_cubin_inventory`.
+The producer can run separately: Candle reads its artifacts and receipt files
+without invoking a producer or reading its source and qualification tools.
+The GPU-free CI checks CPU, classic CUDA compilation, filesystem catalogue
+compilation, both variants of a sealed V1 bundle, and rejection of an unknown
+or malformed index and a modified PTX artifact. The compilation job requires
+CUDA 12.9 but never runs a kernel; reproduce it with
+`bash tools/ci/check-cuda-catalog.sh`. The host policy checks can run without
+the toolkit: `cargo test -p candle-core --test dkr_cubin_inventory`.
 
 For an existing, qualified S5.5c bundle, keep the artifacts unchanged and
 point all paths to that same bundle's data:

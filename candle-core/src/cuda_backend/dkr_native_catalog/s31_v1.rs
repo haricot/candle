@@ -534,12 +534,53 @@ mod tests {
         }
         let _cleanup = Cleanup(root.clone());
         let root = root.canonicalize().unwrap();
+        use sha2::{Digest, Sha256};
         let legacy = NativeCatalog::load(&root).unwrap();
-        fs::write(root.join(INDEX), legacy.index().to_string()).unwrap();
-        let index = NativeCatalog::load(&root).unwrap();
-        assert_eq!(legacy.families(), index.families());
-        assert!(index.read_package(&root, "unary").is_err());
-        fs::write(root.join(INDEX), "{}").unwrap();
-        assert!(NativeCatalog::load(&root).is_err());
+        let (manifest, artifact) = NativeCatalog::paths(&root, "unary");
+        assert!(legacy.read_package(&root, "unary").is_err());
+        fs::create_dir(manifest.parent().unwrap()).unwrap();
+        let ptx =
+            ".version 8.0\n.target sm_61\n.address_size 64\n.visible .entry sample() { ret; }\n";
+        let digest = format!("{:x}", Sha256::digest(ptx.as_bytes()));
+        fs::write(
+            &manifest,
+            json!({
+                "schema": contract::SCHEMA, "base_revision": contract::BASE,
+                "target_cc": contract::CC, "family": "unary", "sha256": digest,
+                "flags": contract::FLAGS,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(&artifact, ptx).unwrap();
+
+        let index_path = root.join(INDEX);
+        fs::write(&index_path, legacy.index().to_string()).unwrap();
+        let indexed = NativeCatalog::load(&root).unwrap();
+        assert_eq!(legacy.families(), indexed.families());
+        for catalog in [&legacy, &indexed] {
+            let (image, symbols) = catalog.read_package(&root, "unary").unwrap();
+            assert_eq!(image.key().sha256(), digest);
+            assert!(symbols.is_none());
+        }
+        fs::write(&artifact, format!("{ptx}\n// changed")).unwrap();
+        assert!(indexed
+            .read_package(&root, "unary")
+            .err()
+            .unwrap()
+            .contains("digest mismatch"));
+
+        for invalid in ["{", "{}"] {
+            fs::write(&index_path, invalid).unwrap();
+            assert!(NativeCatalog::load(&root).is_err());
+        }
+        fs::remove_file(&index_path).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("absent.json"), &index_path).unwrap();
+            assert!(NativeCatalog::load(&root).is_err());
+            fs::remove_file(&index_path).unwrap();
+        }
+        assert!(NativeCatalog::load(&root).is_ok());
     }
 }
