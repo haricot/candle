@@ -1,11 +1,16 @@
+//! Legacy S3.1 package metadata and exact symbol ABI.
 use super::contract;
+use dkr_kernel_registry::native_admission::NativeSymbols;
 use dkr_kernel_registry::VerifiedArtifact;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub(super) fn validate(manifest: &Value, name: &str, ptx: &str) -> std::result::Result<(), String> {
-    let sha = format!("{:x}", Sha256::digest(ptx.as_bytes()));
+pub(super) fn validate_profile(
+    manifest: &Value,
+    name: &str,
+    image: &VerifiedArtifact,
+) -> Result<NativeSymbols, String> {
+    let ptx = image.ptx();
     let flags: Vec<&str> = manifest["flags"]
         .as_array()
         .map(|v| v.iter().filter_map(Value::as_str).collect())
@@ -14,7 +19,7 @@ pub(super) fn validate(manifest: &Value, name: &str, ptx: &str) -> std::result::
         || manifest["base_revision"].as_str() != Some(contract::BASE)
         || manifest["target_cc"].as_u64() != Some(u64::from(contract::CC))
         || manifest["family"].as_str() != Some(name)
-        || manifest["sha256"].as_str() != Some(sha.as_str())
+        || manifest["sha256"].as_str() != Some(image.key().sha256())
         || flags != contract::FLAGS
         || !contract::is_sm61_ptx(ptx)
         || (name == "mmvq_gguf" && !contract::has_mmvq_entries(ptx))
@@ -30,29 +35,6 @@ pub(super) fn validate(manifest: &Value, name: &str, ptx: &str) -> std::result::
     {
         return Err(format!("Candle DKR S3.1 invalid package for {name}"));
     }
-    Ok(())
-}
-
-// The S3.1 validator is a legacy package adapter, not a device-selection
-// policy. Do not relax its qualified source, symbols or flags when adding
-// a new native manifest schema.
-pub(super) type NativeSymbols = Option<BTreeMap<String, String>>;
-
-/// One verification entrypoint for build-time embedding and filesystem loading.
-pub(super) fn verify_package(
-    manifest: &Value,
-    name: &str,
-    ptx: String,
-) -> Result<(VerifiedArtifact, NativeSymbols), String> {
-    validate(manifest, name, &ptx)?;
-    let target = manifest["target_cc"]
-        .as_u64()
-        .and_then(|cc| u32::try_from(cc).ok())
-        .ok_or("invalid native package target")?;
-    let digest = manifest["sha256"]
-        .as_str()
-        .ok_or("missing native package digest")?;
-    let artifact = VerifiedArtifact::new(ptx, target, digest)?;
     // The legacy validator has already checked these exact maps against the PTX.
     let field = if name.starts_with("moe_") {
         Some("moe_entries")
@@ -65,10 +47,16 @@ pub(super) fn verify_package(
         .map(|key| serde_json::from_value::<BTreeMap<String, String>>(manifest[key].clone()))
         .transpose()
         .map_err(|e| format!("invalid native entry map: {e}"))?;
-    if let Some(map) = &symbols {
-        if map.values().any(|symbol| !artifact.has_entry(symbol)) {
-            return Err("native entry map references an absent PTX symbol".into());
-        }
-    }
-    Ok((artifact, symbols))
+    Ok(symbols)
+}
+
+#[cfg(test)]
+pub(in super::super::super) fn validate(
+    manifest: &Value,
+    name: &str,
+    ptx: &str,
+) -> Result<(), String> {
+    super::super::NativeCatalog::legacy()
+        .verify_package(manifest, name, ptx.to_owned())
+        .map(|_| ())
 }

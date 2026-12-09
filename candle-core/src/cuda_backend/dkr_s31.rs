@@ -4,25 +4,26 @@
 use super::WrapErr;
 use crate::Result;
 use candle_kernels as kernels;
+use candle_kernels::catalog as abi_catalog;
 use cudarc::driver::CudaContext;
+use dkr_kernel_registry::native_admission::Inventory;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use candle_kernels::dkr_s31_contract as contract;
 #[path = "dkr_native_catalog.rs"]
 mod native_catalog;
-#[path = "dkr_s31_validation.rs"]
-mod validation;
 use crate::cuda_backend::bf16_recipe::{self, Bf16Recipe};
-use crate::cuda_backend::routed_recipe::{self, RoutedRecipe};
-use crate::quantized::fp4_recipe::{self, Fp4Recipe};
-use crate::quantized::fp8_recipe::{self, Fp8Recipe};
+use crate::cuda_backend::routed_recipe::RoutedRecipe;
+use crate::quantized::fp4_recipe::Fp4Recipe;
+use crate::quantized::fp8_recipe::Fp8Recipe;
 #[cfg(not(candle_dkr_sealed))]
 use native_catalog::NativeCatalog;
 use native_catalog::NativeRecipe;
 #[cfg(test)]
-use validation::{validate, verify_package};
+use native_catalog::{validate, verify_package};
 mod embedded {
     use super::*;
     include!(concat!(env!("OUT_DIR"), "/dkr_native_embedded.rs"));
@@ -123,7 +124,7 @@ impl ExternalModules {
         let device_cc = (major * 10 + minor) as u32;
         let root = PathBuf::from(root);
         let trace = std::env::var_os("CANDLE_DKR_TRACE").is_some();
-        let (recipe, fp8, fp4, bf16, routed, rows) = match source.as_str() {
+        let (inventory, recipe, fp8, fp4, bf16, routed, rows) = match source.as_str() {
             "embedded" => {
                 let compiled_root = embedded::ROOT.ok_or_else(|| {
                     crate::Error::Msg("native artifacts were not embedded".into())
@@ -131,6 +132,20 @@ impl ExternalModules {
                 if root != Path::new(compiled_root) {
                     crate::bail!("native directory differs from the embedded build input");
                 }
+                let target = embedded::TARGET.ok_or_else(|| {
+                    crate::Error::Msg("missing embedded native catalogue target".into())
+                })?;
+                let inventory = Inventory::new(
+                    target,
+                    embedded::FAMILIES
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
+                )
+                .map_err(crate::Error::Msg)?;
+                inventory
+                    .admit_device(device_cc)
+                    .map_err(crate::Error::Msg)?;
                 let id = embedded::RECIPE.ok_or_else(|| {
                     crate::Error::Msg("missing embedded native launch recipe".into())
                 })?;
@@ -178,7 +193,7 @@ impl ExternalModules {
                     }
                     (fp8, fp4, bf16, routed)
                 };
-                (recipe, fp8, fp4, bf16, routed, rows)
+                (inventory, recipe, fp8, fp4, bf16, routed, rows)
             }
             #[cfg(not(candle_dkr_sealed))]
             "filesystem" => {
@@ -189,14 +204,19 @@ impl ExternalModules {
                     .canonicalize()
                     .map_err(|e| crate::Error::Msg(e.to_string()))?;
                 let catalog = NativeCatalog::load(&root).map_err(crate::Error::Msg)?;
-                let mut rows = Vec::with_capacity(catalog.families.len());
-                for name in &catalog.families {
+                catalog
+                    .inventory()
+                    .admit_device(device_cc)
+                    .map_err(crate::Error::Msg)?;
+                let mut rows = Vec::with_capacity(catalog.families().len());
+                for name in catalog.families() {
                     let (artifact, symbols) = catalog
                         .read_package(&root, name)
                         .map_err(crate::Error::Msg)?;
                     rows.push((name.clone(), artifact, symbols));
                 }
                 (
+                    catalog.inventory().clone(),
                     catalog.recipe,
                     catalog.recipe.fp8(),
                     catalog.recipe.fp4(),
@@ -207,13 +227,13 @@ impl ExternalModules {
             }
             _ => crate::bail!("MISTRALRS_DKR_ARTIFACT_SOURCE must be embedded or filesystem"),
         };
+        inventory
+            .check_rows(rows.iter().map(|(name, image, _)| (name.as_str(), image)))
+            .map_err(crate::Error::Msg)?;
         let mut modules = Registry::default();
         let mut native_keys = std::collections::HashMap::new();
         let mut mmq_symbols = std::collections::HashMap::new();
         for (name, artifact, symbols) in rows {
-            artifact
-                .admit_exact_target(device_cc)
-                .map_err(crate::Error::Msg)?;
             let key = RegistryKey::new(NATIVE_ABI, &name, "native", artifact.key().target_cc());
             modules
                 .insert(key.clone(), artifact)
@@ -448,6 +468,8 @@ impl ExternalModules {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(candle_dkr_attested, candle_dkr_recipes))]
+    use super::abi_catalog::{fp4_recipe, fp8_recipe, routed_recipe};
     use super::*;
 
     #[cfg(candle_dkr_attested)]

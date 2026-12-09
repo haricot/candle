@@ -23,12 +23,24 @@ typed-only feature combinations are not modes of this branch. The software
 BF16, FP8 and NVFP4 variants remain available in the qualified SM61 catalogue;
 the ordinary CUDA producer no longer accepts feature switches for them.
 
-The CUBIN companion must cover exactly the verified PTX inventory, with the
-same target, PTX digest and per-image provenance. Its toolkit release string
-is provenance, not a hard-coded CUDA version requirement. The original
-S3.1/S5.5c catalogue and ABI profile are still validated as a historical
-SM61 contract. Generalizing the CUBIN inventory validator is not qualification
-of a second GPU architecture.
+### Admission and legacy compatibility
+
+The common admission layer checks a declared exact target, a complete
+inventory of unique families, verified image bytes, and that symbol-map
+references exist in the PTX. It has no list of supported GPU architectures,
+kernel families, or launch geometries. Build-time embedding and runtime
+loading use the same inventory and identity rules. The CUBIN companion must
+cover the verified PTX inventory with matching target and per-image provenance;
+the assembler version is provenance, not a hard-coded CUDA version.
+
+The S3.1 adapter still owns the historical SM61 launch ABI: target, family
+set, source and flags, symbol rules, and the S5.5 companion receipt checks.
+The same indexed and older index-less bundles are accepted without a format
+or manifest rewrite. An absent index selects S3.1 for compatibility; an
+invalid or unknown index does not fall back. The structural tests can admit
+synthetic inventories for other targets, but a new real native catalogue
+still requires its own registered ABI adapter and qualification. Do not
+relabel a V1 SM61 bundle to make it load on a different architecture.
 
 Hardware-independent check: `cargo test -p candle-core --test dkr_cubin_inventory`.
 

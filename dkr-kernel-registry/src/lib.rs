@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 
 pub mod mmq_recipe;
+pub mod native_admission;
 pub mod telemetry;
 
 pub const NATIVE_ABI: &str = "candle.native.ptx.v1";

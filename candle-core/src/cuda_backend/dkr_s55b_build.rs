@@ -390,7 +390,7 @@ pub(super) fn generate(
         || string(routed, "gguf_family")? != "moe_gguf"
         || string(routed, "simt_input")? != "f16"
         || string(routed, "gguf_input")? != "f32"
-        || string(routed, "gguf_abi")? != super::contract::MOE_GGUF_ABI
+        || string(routed, "gguf_abi")? != candle_kernel_catalog::s31::MOE_GGUF_ABI
     {
         return Err("routed family/type/ABI differs from qualified native contract".into());
     }
@@ -422,7 +422,7 @@ pub(super) fn generate(
         return Err("Routed parameters incompatible with qualified GGUF/SM61 kernel ABI".into());
     }
     let mmvq = artifacts.get("mmvq_gguf").ok_or("missing MMVQ artifact")?;
-    for codec in super::contract::MMVQ_CODECS {
+    for codec in candle_kernel_catalog::s31::MMVQ_CODECS {
         for tag in ["bf16", "f16", "f32"] {
             for batch in 1..=positive(routed, "max_batch", 8)? {
                 let symbol = format!("mmvq_gguf_{codec}_{tag}_plain_cuda{batch}");

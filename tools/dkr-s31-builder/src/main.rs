@@ -1,10 +1,9 @@
 //! Standalone cudaforge builder: no candle-core dependency or CUDA static archives.
 use std::{fs, path::{Path, PathBuf}};
 use sha2::{Digest, Sha256};
-use candle_kernel_catalog::{bf16_recipe, fp4_recipe, fp8_recipe, routed_recipe, s31 as contract};
+use candle_kernel_catalog::s31 as contract;
+use candle_kernel_catalog as abi_catalog;
 
-#[path = "../../../candle-core/src/cuda_backend/dkr_s31_validation.rs"]
-mod validation;
 #[path = "../../../candle-core/src/cuda_backend/dkr_native_catalog.rs"]
 mod native_catalog;
 
@@ -70,7 +69,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn write_index(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let root = output.canonicalize()?;
     let catalog = native_catalog::NativeCatalog::legacy();
-    for family in &catalog.families {
+    for family in catalog.families() {
         catalog.read_package(&root, family)?;
     }
     let path = root.join(native_catalog::INDEX);
@@ -87,7 +86,7 @@ fn write_index(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let _ = fs::remove_file(&temp);
         return Err(e.into());
     }
-    println!("CANDLE_DKR_NATIVE_INDEX=STAGED target=sm{} families={}", catalog.target_cc, catalog.families.len());
+    println!("CANDLE_DKR_NATIVE_INDEX=STAGED target=sm{} families={}", catalog.target_cc(), catalog.families().len());
     Ok(())
 }
 
