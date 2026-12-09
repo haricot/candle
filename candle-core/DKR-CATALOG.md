@@ -84,42 +84,33 @@ test also checks offset views, inactive routes, expert bins and padding:
 cargo test -p candle-nn --features cutile --lib alignment_ptx_routes_offset_views_and_preserves_padding -- --ignored
 ```
 
-### U2 dense WMMA cutover
+### U2 WMMA dispatch and upstream qualification
 
-One temporary control applies to both dense phases:
-`CANDLE_MOE_DENSE_WMMA=ptx` opts into driver-loaded dense prefill and decode.
-It replaces the earlier decode-only switch. The dense kernels retain their
-16×16 prefill / 8×32 decode tiles. The driver path uses the light integer scan
-for up to 1,024 experts and hierarchical tiled offsets for larger prefill
-inventories. GGUF, Pascal/SIMT and the frozen SM61 catalogue do not use this
-switch. The conventional dense launcher remains the test control, not a second
-supported destination for U2.
+On this development branch, ordinary CUDA uses driver-loaded PTX for dense
+WMMA prefill and decode and for GGUF WMMA prefill. There is no runtime pilot
+switch or silent fallback. The conventional producer still builds the kernel
+images. The dense 16×16 prefill / 8×32 decode tiles and the GGUF 32×32 tile are
+unchanged. Pre-Volta SIMT, GGUF decode and the frozen SM61 catalogue keep
+their existing routes. A build targeting SM70 exposes FP16 WMMA only;
+SM80+ builds additionally expose BF16.
 
-**Promotion gate.** With the pilot switch unset, run the tests below on SM70
-(FP16) and SM80+ (FP16 and BF16), using a build for the respective architecture.
-Compare the dense output bits against the static launcher and a CPU reference
-with exactly representable inputs, signed dot products and a single final
-FP16/BF16 rounding. Check the GPU prefix offsets against an integer CPU scan.
-On an idle device, measure first module/entry admission with an empty Candle
-cache separately (the driver JIT cache is not controlled by this test). For
-warm launches in both phases, there must be no statistically detectable P50
-slowdown (paired sign test, corrected for the number of cases), and the
-per-shape PTX/legacy P95 ratio must be **≤1.03**. This 3% margin is an
-experimental tolerance, not a performance target or proof of equivalence.
-Repeat noisy or inconclusive timings on stable clocks; the cached path should
-perform at least as well as the reference. Keep the GPU/toolkit, build
-revision and per-shape results with the promotion commit.
+The static WMMA launchers are reference controls, not production dispatch
+alternatives in Candle NN. Keep them available for direct comparison until
+physical results demonstrate bit-exact outputs, no statistically significant
+P50 slowdown and at most **3%** warm P95 slowdown for every measured shape.
+The threshold is an experimental tolerance. Measure cold module/entry
+admission on an empty Candle cache separately (the driver JIT cache is not
+controlled). Also check prefix offsets against an independent integer CPU
+scan. Repeat noisy or inconclusive timings on stable clocks with the same
+driver/toolkit and record the per-shape results before deleting the controls
+or claiming upstream qualification.
 
 ```sh
 cargo test --release -p candle-nn --features cuda --lib wmma_dense_ -- --ignored --nocapture --test-threads=1
+cargo test --release -p candle-nn --features cuda --lib wmma_gguf_ -- --ignored --nocapture --test-threads=1
 ```
 
-**When the gate passes:** switch dense WMMA to the driver path and remove
-`CANDLE_MOE_DENSE_WMMA`, the static dense `moe_gemm_wmma` call/export and
-its Rust compatibility shim in the **same change**. Preserve the independent
-SIMT fallback for Pascal. If the gate fails, fix the regression before
-promotion; do not make silent fallback part of the driver path. GGUF WMMA
-prefill is a separate migration and must not keep the dense switch alive.
+Compile and PTX ABI checks on SM70/SM80 in CI do not execute CUDA kernels.
 
 ### Consolidated loading and feature entry point
 
@@ -144,7 +135,18 @@ verify and repackage a relocated sealed inventory using the exported
 profile; see the [builder documentation](../tools/dkr-s31-builder/README.md).
 Relocation does not requalify it for another architecture.
 
-### GGUF WMMA prefill candidate
+### What still needs the V1 adapter
+
+- `dkr_s31.rs` is the active native provider for existing S3.1 bundles. The
+  architecture-independent checks do not replace its launch ABI.
+- `dkr_s55b_build.rs` verifies and emits the optional typed recipes in sealed
+  S5.5b/S5.5c bundles. Plain V1 PTX/CUBIN admission does not require these
+  receipts. Ordinary CUDA and CPU builds do not run the verifier.
+- `tools/dkr-s31-builder` produces or reconstitutes these artifacts; CI also
+  uses it to generate V1 fixtures. It does not need to be deployed with Candle.
+  The consumer can build or load existing bundles without the producer tools.
+
+### GGUF WMMA prefill coverage
 
 The GGUF prefill tests exercise Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K.
 They compare the FP32 output bits across multiple quantization blocks, a
@@ -153,16 +155,12 @@ checks each launcher against an exactly representable CPU projection. Both timed
 start from FP32 activations and include the cast to FP16 or BF16.
 Each codec and dtype is timed at 32 and 128 tokens with the paired P50 and
 3% warm P95 criteria above. Dense and GGUF are evaluated separately.
-The static GGUF launcher remains the production reference pending GPU results.
+The static GGUF launcher is called directly only by the comparison tests.
 The static and PTX timings compare launch paths within one revision. Keep a
 baseline timing from the previous revision when assessing a shared kernel change.
 
-```sh
-cargo test --release -p candle-nn --features cuda --lib wmma_gguf_prefill_ -- --ignored --nocapture --test-threads=1
-```
-
 To collect both sets on one idle target, run the following in the checkout
-with `CANDLE_MOE_DENSE_WMMA` unset. Keep the output from each machine with the
+without a dispatch override. Keep the output from each machine with the
 revision. The tests check the compiled PTX target against the physical device.
 
 ```sh

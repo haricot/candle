@@ -120,14 +120,20 @@ pub(super) mod gpu {
         ))
     }
 
-    pub(crate) fn first_load(module: &kernels::Module, symbol: &str) -> Result<()> {
+    pub(crate) fn first_load(label: &str, entries: &[(&kernels::Module, &str)]) -> Result<()> {
         let cold = Device::new_cuda(0)?;
         cold.synchronize()?;
+        let cuda = cold.as_cuda_device()?;
         let start = Instant::now();
-        let entry = cold.as_cuda_device()?.get_or_load_func(symbol, module)?;
+        for &(module, symbol) in entries {
+            std::hint::black_box(cuda.get_or_load_func(symbol, module)?);
+        }
         let elapsed = start.elapsed();
-        std::hint::black_box(entry);
-        eprintln!("WMMA_COLD entry={symbol} candle_cache=empty driver_cache=uncontrolled module_first_entry_us={:.2}", elapsed.as_secs_f64()*1e6);
+        eprintln!(
+            "WMMA_COLD path={label} entries={} candle_cache=empty driver_cache=uncontrolled admission_us={:.2}",
+            entries.len(),
+            elapsed.as_secs_f64() * 1e6,
+        );
         Ok(())
     }
 

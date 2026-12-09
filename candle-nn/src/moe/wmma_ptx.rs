@@ -1,4 +1,4 @@
-//! Dense WMMA prefill and decode pilot. Both retain their original tensor-core
+//! Dense WMMA prefill and decode. Both retain their original tensor-core
 //! tiles, and compute integer expert offsets on the same driver stream.
 use candle::cuda_backend::cudarc::driver::{
     CudaSlice, CudaView, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
@@ -245,12 +245,11 @@ mod tests {
         gpu::{compare_warm, first_load, gate_dtypes, sorted_routes},
         same_output,
     };
-    use half::{bf16, f16};
+    use half::f16;
 
     #[test]
-    #[ignore = "requires compatible WMMA hardware and the pilot variable unset"]
+    #[ignore = "requires compatible WMMA hardware"]
     fn wmma_dense_prefill_and_decode_match_legacy() -> Result<()> {
-        assert!(std::env::var_os(super::super::DENSE_WMMA_PILOT).is_none());
         let device = candle::Device::new_cuda(0)?;
         let pairs = Tensor::from_vec(vec![0u32, 2, 1, 3], 4, &device)?;
         let expert_ids = Tensor::from_vec(vec![0u32, 0, 1, 1], 4, &device)?;
@@ -288,7 +287,17 @@ mod tests {
                 let oracle =
                     Tensor::from_vec(expected, (4, N), &candle::Device::Cpu)?.to_dtype(dt)?;
                 for is_prefill in [false, true] {
-                    let legacy = super::super::moe_gemm(
+                    let legacy = super::super::moe_gemm_impl(
+                        &input,
+                        &weights,
+                        &scales,
+                        &pairs,
+                        &expert_ids,
+                        2,
+                        is_prefill,
+                        true,
+                    )?;
+                    let actual = super::super::moe_gemm(
                         &input,
                         &weights,
                         &scales,
@@ -297,27 +306,6 @@ mod tests {
                         2,
                         is_prefill,
                     )?;
-                    let actual = if dt == DType::F16 {
-                        launch::<f16>(
-                            &input,
-                            &weights,
-                            &scales,
-                            &pairs,
-                            &expert_ids,
-                            2,
-                            is_prefill,
-                        )?
-                    } else {
-                        launch::<bf16>(
-                            &input,
-                            &weights,
-                            &scales,
-                            &pairs,
-                            &expert_ids,
-                            2,
-                            is_prefill,
-                        )?
-                    };
                     let label = format!("dense {dt:?} prefill={is_prefill} weighted={weighted}");
                     same_output(&label, &oracle, &legacy)?;
                     same_output(&label, &legacy, &actual)?;
@@ -359,9 +347,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires compatible WMMA hardware and the pilot variable unset"]
+    #[ignore = "requires compatible WMMA hardware"]
     fn wmma_dense_prefill_sparse_large_expert_set() -> Result<()> {
-        assert!(std::env::var_os(super::super::DENSE_WMMA_PILOT).is_none());
         let device = candle::Device::new_cuda(0)?;
         gate_dtypes(&device, &kernels::MOE_WMMA)?;
         let input = Tensor::from_vec(
@@ -373,8 +360,9 @@ mod tests {
         let weights = Tensor::ones((1025, 33, 16), DType::F16, &device)?;
         let pairs = Tensor::from_vec(vec![3u32, 1, 0, 2], 4, &device)?;
         let experts = Tensor::from_vec(vec![0u32, 256, 1024, 1024], 4, &device)?;
-        let legacy = super::super::moe_gemm(&input, &weights, &None, &pairs, &experts, 2, true)?;
-        let ptx = launch::<f16>(&input, &weights, &None, &pairs, &experts, 2, true)?;
+        let legacy =
+            super::super::moe_gemm_impl(&input, &weights, &None, &pairs, &experts, 2, true, true)?;
+        let ptx = super::super::moe_gemm(&input, &weights, &None, &pairs, &experts, 2, true)?;
         assert_eq!(
             ptx.flatten_all()?.to_vec1::<f16>()?,
             legacy.flatten_all()?.to_vec1::<f16>()?,
@@ -383,12 +371,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "timing gate: needs an idle WMMA GPU and the pilot variable unset"]
+    #[ignore = "timing gate: needs an idle WMMA GPU"]
     fn wmma_dense_cutover_latency() -> Result<()> {
-        assert!(std::env::var_os(super::super::DENSE_WMMA_PILOT).is_none());
         let device = candle::Device::new_cuda(0)?;
         let dtypes = gate_dtypes(&device, &kernels::MOE_WMMA)?;
-        first_load(&kernels::MOE_WMMA, "candle_wmma_decode_count")?;
+        for (phase, symbol) in [
+            ("dense_decode_f16", "candle_wmma_decode_f16"),
+            ("dense_prefill_f16", "candle_wmma_prefill_f16"),
+        ] {
+            first_load(
+                phase,
+                &[
+                    (&kernels::MOE_WMMA, "candle_wmma_decode_count"),
+                    (&kernels::MOE_WMMA, "candle_wmma_decode_scan"),
+                    (&kernels::MOE_WMMA, symbol),
+                ],
+            )?;
+        }
 
         const E: usize = 32;
         const N: usize = 256;
@@ -403,16 +402,14 @@ mod tests {
                 let input = Tensor::ones((tokens, K), dt, &device)?;
                 let (experts, pairs) = sorted_routes(&device, tokens, E, TOPK)?;
                 let legacy = || {
-                    super::super::moe_gemm(
-                        &input, &weights, &None, &pairs, &experts, TOPK, is_prefill,
+                    super::super::moe_gemm_impl(
+                        &input, &weights, &None, &pairs, &experts, TOPK, is_prefill, true,
                     )
                 };
                 let ptx = || {
-                    if dt == DType::F16 {
-                        launch::<f16>(&input, &weights, &None, &pairs, &experts, TOPK, is_prefill)
-                    } else {
-                        launch::<bf16>(&input, &weights, &None, &pairs, &experts, TOPK, is_prefill)
-                    }
+                    super::super::moe_gemm(
+                        &input, &weights, &None, &pairs, &experts, TOPK, is_prefill,
+                    )
                 };
                 let label =
                     format!("WMMA_DENSE_WARM dtype={dt:?} prefill={is_prefill} tokens={tokens}");
