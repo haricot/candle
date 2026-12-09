@@ -11,6 +11,8 @@ CARGO = os.environ.get("CARGO", "cargo")
 CORE = "candle-core"
 NN = "candle-nn"
 KERNELS = "candle-kernels"
+CATALOG = "candle-kernel-catalog"
+REGISTRY = "dkr-kernel-registry"
 TRADITIONAL_ONLY = {
     "cuda-dkr-hybrid-static",
     "cuda-legacy-bf16",
@@ -70,6 +72,7 @@ def classic(graph):
 def catalog(graph):
     expect(graph, CORE, "cuda", CANONICAL, COMPAT_CATALOG)
     expect(graph, KERNELS, CANONICAL, COMPAT_CATALOG)
+    assert {CATALOG, REGISTRY} <= graph.keys()
     reject(graph, KERNELS, *TRADITIONAL_ONLY)
 
 
@@ -77,7 +80,8 @@ def main():
     for package in (CORE, NN, *WRAPPERS):
         cpu = resolved(package)
         reject(cpu, CORE, "cuda", CANONICAL)
-        assert KERNELS not in cpu, (package, "default brought in the CUDA kernel crate")
+        cuda_packages = {KERNELS, CATALOG, REGISTRY} & cpu.keys()
+        assert not cuda_packages, (package, "CPU build pulled in CUDA dependencies", cuda_packages)
         classic(resolved(package, "cuda"))
         feature_graph = resolved(package, CANONICAL)
         catalog(feature_graph)

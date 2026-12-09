@@ -1,6 +1,13 @@
 //! Host-side FP8 E4M3FN decoding and validation, also available without CUDA.
+
 use crate::Result;
 use half::f16;
+
+/// K alignment of the F8E-v1 packed checkpoint layout.
+pub(crate) const F8E_V1_K_ALIGNMENT: usize = 128;
+
+#[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp8"))]
+const _: () = assert!(F8E_V1_K_ALIGNMENT == super::fp8_recipe::S31_FP8.k_alignment);
 
 pub fn e4m3fn_decode(byte: u8) -> f32 {
     let e = ((byte >> 3) & 15) as i32;

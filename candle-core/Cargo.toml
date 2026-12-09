@@ -49,9 +49,10 @@ clap = { workspace = true }
 criterion = { workspace = true }
 
 [build-dependencies]
-serde_json.workspace = true
-sha2 = "0.10"
-dkr-kernel-registry = { path = "../dkr-kernel-registry", version = "0.1.0" }
+candle-kernel-catalog = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
+dkr-kernel-registry = { path = "../dkr-kernel-registry", version = "0.1.0", optional = true }
 
 [features]
 default = []
@@ -60,7 +61,7 @@ cuda = ["cudarc", "dep:candle-kernels"]
 # Preferred entry point; the historical name remains the internal compatibility
 # switch until the old downstream integrations move to the new feature.
 cuda-kernel-catalog = ["cuda-dkr-catalog", "candle-kernels/cuda-kernel-catalog"]
-cuda-dkr-catalog = ["cuda", "candle-kernels/cuda-dkr-catalog", "dep:sha2", "dep:serde_json", "dep:dkr-kernel-registry"]
+cuda-dkr-catalog = ["cuda", "dep:candle-kernel-catalog", "candle-kernels/cuda-dkr-catalog", "dep:sha2", "dep:serde_json", "dep:dkr-kernel-registry"]
 # External typed DKR kernels use Candle's context-bound PTX/CUBIN transport and policy.
 # Independent of the native sealed catalogue: standard Candle tensor operations
 # retain their regular CUDA kernels. Enabling this alone must not disable builtins.

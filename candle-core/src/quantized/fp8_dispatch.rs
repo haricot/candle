@@ -8,8 +8,8 @@
 //! Decisions are made ONCE before construction, and each Fp8Linear keeps
 //! exactly one resident representation. The dispatch is an admission estimate;
 //! actual CUDA allocation can still fail, and must fail closed.
+use super::fp8_format::F8E_V1_K_ALIGNMENT;
 use std::fmt;
-use super::fp8_recipe::F8E_V1_K_ALIGNMENT;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fp8Backend {

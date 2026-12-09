@@ -1,25 +1,12 @@
 //! Standalone cudaforge builder: no candle-core dependency or CUDA static archives.
 use std::{fs, path::{Path, PathBuf}};
 use sha2::{Digest, Sha256};
+use candle_kernel_catalog::{bf16_recipe, fp4_recipe, fp8_recipe, routed_recipe, s31 as contract};
 
-#[path = "../../../candle-kernels/dkr_s31_contract.rs"]
-mod contract;
 #[path = "../../../candle-core/src/cuda_backend/dkr_s31_validation.rs"]
 mod validation;
 #[path = "../../../candle-core/src/cuda_backend/dkr_native_catalog.rs"]
 mod native_catalog;
-#[allow(dead_code)]
-#[path = "../../../candle-kernels/dkr_fp8_recipe.rs"]
-mod fp8_recipe;
-#[allow(dead_code)]
-#[path = "../../../candle-kernels/dkr_fp4_recipe.rs"]
-mod fp4_recipe;
-#[allow(dead_code)]
-#[path = "../../../candle-kernels/dkr_bf16_recipe.rs"]
-mod bf16_recipe;
-#[allow(dead_code)]
-#[path = "../../../candle-kernels/dkr_routed_recipe.rs"]
-mod routed_recipe;
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();

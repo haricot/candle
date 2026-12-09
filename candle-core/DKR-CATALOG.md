@@ -114,6 +114,12 @@ allowing the typed-only compatibility alias to bypass native catalogue
 admission. Transformers and PyO3 forward the canonical feature; historical
 downstream aliases retain their existing purpose.
 
+The Rust package `candle-kernel-catalog` holds the host-side S3.1 ABI and
+launch recipes shared by the producer, build verifier and runtime. It has
+no dependencies. The CPU build of `candle-core` omits this package and
+the catalogue verifier. The `cuda-kernel-catalog` feature remains the
+application entry point.
+
 The SM61 production profile is still frozen. Its standalone bundler can
 verify and repackage a relocated sealed inventory using the exported
 profile; see the [builder documentation](../tools/dkr-s31-builder/README.md).

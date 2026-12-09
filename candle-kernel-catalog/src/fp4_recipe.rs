@@ -1,29 +1,29 @@
 //! Frozen S3.1 FP4 launch descriptor. Contains no CUDA driver/tensor dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Fp4Recipe {
-    pub(crate) scalar: &'static str,
-    pub(crate) cast: &'static str,
-    pub(crate) quantize: &'static str,
-    pub(crate) reference: &'static str,
-    pub(crate) tiled: &'static str,
-    pub(crate) mx_vec: [&'static str; 8],
-    pub(crate) mx_mat: &'static str,
-    pub(crate) mx_moe: &'static str,
-    pub(crate) auto_cc: u32,
-    pub(crate) min_dp4a_cc: u32,
-    pub(crate) auto_min_n: usize,
-    pub(crate) auto_min_k: usize,
-    pub(crate) auto_min_batch: usize,
-    pub(crate) scalar_threads: u32,
-    pub(crate) cast_threads: u32,
-    pub(crate) quant_threads: u32,
-    pub(crate) warp: u32,
-    pub(crate) matrix_warps: u32,
-    pub(crate) tile_n: usize,
-    pub(crate) tile_m: usize,
+pub struct Fp4Recipe {
+    pub scalar: &'static str,
+    pub cast: &'static str,
+    pub quantize: &'static str,
+    pub reference: &'static str,
+    pub tiled: &'static str,
+    pub mx_vec: [&'static str; 8],
+    pub mx_mat: &'static str,
+    pub mx_moe: &'static str,
+    pub auto_cc: u32,
+    pub min_dp4a_cc: u32,
+    pub auto_min_n: usize,
+    pub auto_min_k: usize,
+    pub auto_min_batch: usize,
+    pub scalar_threads: u32,
+    pub cast_threads: u32,
+    pub quant_threads: u32,
+    pub warp: u32,
+    pub matrix_warps: u32,
+    pub tile_n: usize,
+    pub tile_m: usize,
 }
 
-pub(crate) const S31_FP4: Fp4Recipe = Fp4Recipe {
+pub const S31_FP4: Fp4Recipe = Fp4Recipe {
     scalar: "nvfp4_arch_e6_w4a16_scalar",
     cast: "nvfp4_arch_e6_f16_to_f32",
     quantize: "quantize_q8_1",
@@ -42,18 +42,18 @@ pub(crate) const S31_FP4: Fp4Recipe = Fp4Recipe {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Fp4Launch {
-    pub(crate) symbol: &'static str,
-    pub(crate) grid: (u32, u32, u32),
-    pub(crate) block: (u32, u32, u32),
+pub struct Fp4Launch {
+    pub symbol: &'static str,
+    pub grid: (u32, u32, u32),
+    pub block: (u32, u32, u32),
 }
 
 impl Fp4Recipe {
-    pub(crate) fn symbols(self) -> impl Iterator<Item = &'static str> {
+    pub fn symbols(self) -> impl Iterator<Item = &'static str> {
         [self.scalar, self.cast, self.quantize, self.reference, self.tiled,
          self.mx_mat, self.mx_moe].into_iter().chain(self.mx_vec)
     }
-    pub(crate) fn auto_tiled(self, cc: u32, n: usize, k: usize, batch: usize) -> bool {
+    pub fn auto_tiled(self, cc: u32, n: usize, k: usize, batch: usize) -> bool {
         cc == self.auto_cc && n >= self.auto_min_n && k >= self.auto_min_k
             && batch >= self.auto_min_batch
     }
@@ -62,20 +62,20 @@ impl Fp4Recipe {
         Ok(Fp4Launch { symbol, grid: (elements.div_ceil(threads as usize) as u32, 1, 1),
             block: (threads, 1, 1) })
     }
-    pub(crate) fn scalar_plan(self, elements: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn scalar_plan(self, elements: usize) -> Result<Fp4Launch, &'static str> {
         Self::flat(self.scalar, elements, self.scalar_threads)
     }
-    pub(crate) fn cast_plan(self, elements: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn cast_plan(self, elements: usize) -> Result<Fp4Launch, &'static str> {
         Self::flat(self.cast, elements, self.cast_threads)
     }
-    pub(crate) fn quant_plan(self, padded: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn quant_plan(self, padded: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
         if padded == 0 || padded > i32::MAX as usize || padded % self.quant_threads as usize != 0
             || batch == 0 || batch > 65535 { return Err("FP4 Q8 launch outside ABI"); }
         Ok(Fp4Launch { symbol: self.quantize,
             grid: ((padded / self.quant_threads as usize) as u32, batch as u32, 1),
             block: (self.quant_threads, 1, 1) })
     }
-    pub(crate) fn native_matrix(self, cc: u32, tiled: bool, n: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn native_matrix(self, cc: u32, tiled: bool, n: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
         if n == 0 || n > i32::MAX as usize || batch == 0 || batch > 65535
             || (tiled && cc < self.min_dp4a_cc) { return Err("FP4 native matrix outside device/shape ABI"); }
         let (symbol, x, y) = if tiled {
@@ -84,7 +84,7 @@ impl Fp4Recipe {
         Ok(Fp4Launch { symbol, grid: (x as u32, y as u32, 1),
             block: (self.warp, self.matrix_warps, 1) })
     }
-    pub(crate) fn mx_vector(self, rows: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn mx_vector(self, rows: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
         if rows == 0 || rows > i32::MAX as usize || !(1..=8).contains(&batch) {
             return Err("MXFP4 vector launch outside ABI");
         }
@@ -94,14 +94,14 @@ impl Fp4Recipe {
         Ok(Fp4Launch { symbol: self.mx_vec[batch-1], grid: (x as u32, 1, 1),
             block: (self.warp, warps, 1) })
     }
-    pub(crate) fn mx_matrix(self, rows: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn mx_matrix(self, rows: usize, batch: usize) -> Result<Fp4Launch, &'static str> {
         if rows == 0 || rows > i32::MAX as usize || batch == 0 || batch > 65535 {
             return Err("MXFP4 matrix launch outside ABI");
         }
         Ok(Fp4Launch { symbol: self.mx_mat, grid: (rows as u32, batch as u32, 1),
             block: (self.warp, self.matrix_warps, 1) })
     }
-    pub(crate) fn mx_indexed(self, rows: usize, batch: usize, topk: usize) -> Result<Fp4Launch, &'static str> {
+    pub fn mx_indexed(self, rows: usize, batch: usize, topk: usize) -> Result<Fp4Launch, &'static str> {
         let mut p = self.mx_matrix(rows, batch)?;
         if topk == 0 || topk > 65535 { return Err("MXFP4 indexed launch outside ABI"); }
         p.symbol = self.mx_moe;

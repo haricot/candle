@@ -10,6 +10,7 @@ categories = ["science"]
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+candle-kernel-catalog = { path = "../candle-kernel-catalog", version = "0.11.1" }
 
 [features]
 # Omit the built-in PTX compiler for the native catalogue consumer.

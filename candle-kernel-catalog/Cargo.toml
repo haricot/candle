@@ -1,0 +1,7 @@
+[package]
+name = "candle-kernel-catalog"
+version.workspace = true
+edition.workspace = true
+description = "Host-side kernel ABI and launch recipes for Candle CUDA catalogues"
+repository.workspace = true
+license.workspace = true
