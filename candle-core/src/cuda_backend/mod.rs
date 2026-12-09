@@ -17,15 +17,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod cudnn;
 #[cfg(feature = "cutile")]
 pub mod cutile;
-#[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
+#[cfg(feature = "cuda-kernel-catalog")]
 pub(crate) use candle_kernels::catalog::bf16_recipe;
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 use candle_kernels::catalog::routed_recipe;
 mod device;
 mod error;
 mod utils;
 pub use device::{CudaDevice, CudaFunc, DeviceId};
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 pub use dkr_kernel_registry::telemetry as dkr_telemetry;
 pub use error::{CudaError, WrapErr};
 pub use utils::{Map1, Map1Any, Map2, Map2Any, Map2InPlace, Map3, S};
@@ -2499,7 +2499,7 @@ impl BackendStorage for CudaStorage {
     ) -> Result<Self> {
         let elem_count = b * m * n;
         let dev = &self.device;
-        #[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-bf16"))]
+        #[cfg(feature = "cuda-kernel-catalog")]
         if matches!(
             (&self.slice, &rhs.slice),
             (CudaStorageSlice::BF16(_), CudaStorageSlice::BF16(_))

@@ -45,6 +45,10 @@ bundler or its profile.
 
 ## Historical development notes
 
+The commands below describe earlier revisions. Current builds use
+[`cuda-kernel-catalog` and manifest inputs](../../candle-core/DKR-CATALOG.md);
+the old Cargo aliases have been removed.
+
 ### DKR-R1.22/S3.1–S3.2 — Candle native module bridge
 
 Branch base: d99f6d77e507688bd9e4b654fbe20ac9e18238fc. This branch is standalone and does not depend on Mistral.rs.

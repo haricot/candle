@@ -13,14 +13,7 @@ NN = "candle-nn"
 KERNELS = "candle-kernels"
 CATALOG = "candle-kernel-catalog"
 REGISTRY = "dkr-kernel-registry"
-TRADITIONAL_ONLY = {
-    "cuda-dkr-hybrid-static",
-    "cuda-legacy-bf16",
-    "cuda-legacy-fp4",
-    "cuda-legacy-fp8",
-}
 CANONICAL = "cuda-kernel-catalog"
-COMPAT_CATALOG = "cuda-dkr-catalog"
 WRAPPERS = ("candle-transformers", "candle-pyo3")
 
 
@@ -65,15 +58,14 @@ def reject(graph, package, *forbidden):
 def classic(graph):
     expect(graph, CORE, "cuda")
     assert KERNELS in graph
-    reject(graph, CORE, CANONICAL, COMPAT_CATALOG)
-    reject(graph, KERNELS, CANONICAL, COMPAT_CATALOG)
+    reject(graph, CORE, CANONICAL)
+    reject(graph, KERNELS, CANONICAL)
 
 
 def catalog(graph):
-    expect(graph, CORE, "cuda", CANONICAL, COMPAT_CATALOG)
-    expect(graph, KERNELS, CANONICAL, COMPAT_CATALOG)
+    expect(graph, CORE, "cuda", CANONICAL)
+    expect(graph, KERNELS, CANONICAL)
     assert {CATALOG, REGISTRY} <= graph.keys()
-    reject(graph, KERNELS, *TRADITIONAL_ONLY)
 
 
 def main():
@@ -89,20 +81,16 @@ def main():
         if package != CORE:
             expect(feature_graph, NN, CANONICAL)
 
-    # Typed-image loading alone must continue to coexist with the classic producer.
-    typed = resolved(CORE, "cuda-dkr-typed-image")
-    classic(typed)
-    expect(typed, CORE, "cuda-dkr-typed-image")
+    import json
+    manifest = json.loads(subprocess.check_output(
+        [CARGO, "metadata", "--offline", "--no-deps", "--format-version", "1"],
+        cwd=ROOT, text=True,
+    ))
+    for pkg in manifest["packages"]:
+        retired = [f for f in pkg["features"] if f.startswith(("cuda-dkr-", "cuda-legacy-"))]
+        assert not retired, (pkg["name"], retired)
 
-    legacy = resolved(NN, "cuda-dkr-s31")
-    expect(legacy, CORE, "cuda-dkr-s31", COMPAT_CATALOG)
-    expect(legacy, KERNELS, COMPAT_CATALOG, *TRADITIONAL_ONLY)
-
-    qualified = resolved(NN, "cuda-dkr-qualified-default")
-    expect(qualified, CORE, "cuda-dkr-embedded", "cuda-dkr-qualified-default")
-    expect(qualified, KERNELS, COMPAT_CATALOG, "cuda-dkr-embedded")
-    reject(qualified, KERNELS, *TRADITIONAL_ONLY)
-    print("Candle CUDA feature graph: CPU, classic, catalogue and legacy compatibility passed")
+    print("Candle CUDA feature graph: CPU, classic and single catalogue feature passed")
 
 
 if __name__ == "__main__":

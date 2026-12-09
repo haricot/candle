@@ -4,7 +4,7 @@
 //! topk then selects all possible past keys, and the causal mask alone suffices.
 //! No KV-cache, no autoregressive decode. Routed expert execution is dense-eval,
 //! validation-only, with routing decision readback for audit, NOT optimized MoE.
-#![cfg(all(feature = "cuda", feature = "cuda-legacy-fp4"))]
+#![cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 use candle_core::quantized::nvfp4_arch_e7::{E7Mode, Nvfp4E7Linear};
 use candle_core::{CudaDevice, DType, Device, Result, Tensor};
 use serde_json::Value;

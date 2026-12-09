@@ -1,5 +1,5 @@
 //! R1.24 S5.2: native-only SM61 numeric qualification.
-#![cfg(feature = "cuda-dkr-embedded")]
+#![cfg(candle_dkr_sealed)]
 use candle_core::{
     quantized::{self, GgmlDType},
     DType, Device, Module, Result, Tensor,

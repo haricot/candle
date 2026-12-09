@@ -29,19 +29,13 @@ pub mod cuda;
 pub mod fast_mmq;
 #[cfg(feature = "cuda")]
 pub mod fast_mmvq;
-#[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp8"))]
+#[cfg(feature = "cuda-kernel-catalog")]
 pub(crate) use candle_kernels::catalog::fp8_recipe;
 pub mod fp8_dispatch;
 pub mod fp8_format;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp8")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod fp8_linear;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp8")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod fp8_linear_sm61;
 pub mod fp8_loader;
 pub mod fp8_sm61_dispatch;
@@ -50,37 +44,19 @@ pub mod fp8_sm61_loader;
 // Standard CUDA also uses the MXFP4 vector, matrix and indexed launch recipes.
 #[cfg(feature = "cuda")]
 pub(crate) use candle_kernels::catalog::fp4_recipe;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp4")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod fp4_e7c_runtime;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp4")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod fp4_linear;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp4")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod nvfp4_arch_e6;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp4")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod nvfp4_arch_e7;
 pub mod nvfp4_e7c_safetensors;
 pub mod nvfp4_format;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp4")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod nvfp4_linear;
-#[cfg(all(
-    feature = "cuda",
-    any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp4")
-))]
+#[cfg(all(feature = "cuda", feature = "cuda-kernel-catalog"))]
 pub mod nvfp4_native;
 #[cfg(not(feature = "cuda"))]
 mod cuda {

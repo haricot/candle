@@ -23,71 +23,37 @@ const MMQ_SCHEMA: &str = "CANDLE-DKR-R124-S55A-MMQ-LAUNCH-V1";
 const MAX_CUBIN_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_EMBEDDED");
     use catalog_build_policy::{Deployment, Inputs};
+    for name in [CUBIN_ENV, MMQ_ENV, RECIPES_ENV, CUDAFORGE_ENV] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let inputs = Inputs {
+        native: env::var_os(EMBED_ENV).is_some(),
+        cubin: env::var_os(CUBIN_ENV).is_some(),
+        mmq: env::var_os(MMQ_ENV).is_some(),
+        recipes: env::var_os(RECIPES_ENV).is_some(),
+        attestation: env::var_os(CUDAFORGE_ENV).is_some(),
+    };
     let Deployment {
         sealed: strict,
         cubin: cubin_enabled,
         attested: cudaforge_catalogue,
-        qualified_default,
-    } = Deployment::select(Inputs {
-        unified: env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some(),
-        legacy_sealed: env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some(),
-        legacy_cubin: env::var_os("CARGO_FEATURE_CUDA_DKR_CUBIN_EMBEDDED").is_some(),
-        legacy_attested: env::var_os("CARGO_FEATURE_CUDA_DKR_CUDAFORGE_CATALOG").is_some(),
-        legacy_qualified_default: env::var_os("CARGO_FEATURE_CUDA_DKR_QUALIFIED_DEFAULT").is_some(),
-        cubin_input: env::var_os(CUBIN_ENV).is_some(),
-        attestation_input: env::var_os(CUDAFORGE_ENV).is_some(),
-    });
-    let neutral_mmq = env::var_os("CARGO_FEATURE_CUDA_DKR_NEUTRAL_MMQ").is_some()
-        || env::var_os(MMQ_ENV).is_some();
-    let neutral_recipes = env::var_os("CARGO_FEATURE_CUDA_DKR_NEUTRAL_RECIPES").is_some()
-        || env::var_os(RECIPES_ENV).is_some();
+    } = Deployment::select(inputs)?;
+    let (neutral_mmq, neutral_recipes) = (inputs.mmq, inputs.recipes);
     for (name, enabled) in [
         ("candle_dkr_sealed", strict),
         ("candle_dkr_cubin", cubin_enabled),
         ("candle_dkr_attested", cudaforge_catalogue),
-        ("candle_dkr_qualified_default", qualified_default),
+        ("candle_dkr_mmq", neutral_mmq),
+        ("candle_dkr_recipes", neutral_recipes),
     ] {
         if enabled {
             println!("cargo:rustc-cfg={name}");
         }
     }
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_CUDAFORGE_CATALOG");
-    println!("cargo:rerun-if-env-changed={CUDAFORGE_ENV}");
-    if cudaforge_catalogue && (!neutral_recipes || !cubin_enabled) {
-        return Err(
-            "Cudaforge catalogue requires verified neutral recipes and embedded CUBIN".into(),
-        );
-    }
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_NEUTRAL_RECIPES");
-    println!("cargo:rerun-if-env-changed={RECIPES_ENV}");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_s55b_build.rs");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_cubin_inventory.rs");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_catalog_build_policy.rs");
-    if neutral_recipes && !neutral_mmq {
-        return Err("derived kernel recipes require DKR_EMBED_S55_MMQ_DIR".into());
-    }
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_NEUTRAL_MMQ");
-    println!("cargo:rerun-if-env-changed={MMQ_ENV}");
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_CUBIN_EMBEDDED");
-    println!("cargo:rerun-if-env-changed={CUBIN_ENV}");
-    if strict {
-        if env::var_os(EMBED_ENV).is_none() {
-            return Err("sealed CUDA catalogue requires DKR_EMBED_NATIVE_DIR at build time".into());
-        }
-        for feature in [
-            "CUDA_DKR_S31",
-            "CUDA_LEGACY_BF16",
-            "CUDA_LEGACY_FP8",
-            "CUDA_LEGACY_FP4",
-            "CUTILE",
-        ] {
-            if env::var_os(format!("CARGO_FEATURE_{feature}")).is_some() {
-                return Err(format!("cuda-dkr-embedded forbids feature {feature}").into());
-            }
-        }
-    }
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_s31_validation.rs");
     println!("cargo:rerun-if-changed=src/cuda_backend/dkr_native_catalog.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -95,7 +61,7 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     let mut cubin_rows = Vec::new();
     let cubin_input: Option<(PathBuf, serde_json::Value)> = if cubin_enabled {
         let p = PathBuf::from(
-            env::var_os(CUBIN_ENV).ok_or("cuda-dkr-cubin-embedded requires DKR_EMBED_CUBIN_DIR")?,
+            env::var_os(CUBIN_ENV).ok_or("CUBIN deployment requires DKR_EMBED_CUBIN_DIR")?,
         );
         if !p.is_absolute() {
             return Err("DKR_EMBED_CUBIN_DIR must be absolute".into());
@@ -125,7 +91,9 @@ pub(super) fn embed() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(root) = env::var_os(EMBED_ENV) {
         let root = PathBuf::from(root);
         if strict && !root.is_absolute() {
-            return Err("DKR_EMBED_NATIVE_DIR must be absolute in cuda-dkr-embedded mode".into());
+            return Err(
+                "DKR_EMBED_NATIVE_DIR must be absolute in sealed CUDA catalogue mode".into(),
+            );
         }
         let root = root.canonicalize()?;
         root_literal = format!("Some({:?})", root.to_str().ok_or("non-UTF8 embedded path")?);

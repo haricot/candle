@@ -1,4 +1,4 @@
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 #[path = "build/catalog.rs"]
 mod catalog;
 
@@ -9,21 +9,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "candle_dkr_sealed",
         "candle_dkr_cubin",
         "candle_dkr_attested",
-        "candle_dkr_qualified_default",
+        "candle_dkr_mmq",
+        "candle_dkr_recipes",
     ] {
         println!("cargo:rustc-check-cfg=cfg({cfg})");
     }
-    #[cfg(feature = "cuda-dkr-catalog")]
+    #[cfg(feature = "cuda-kernel-catalog")]
     {
         catalog::embed()
     }
-    #[cfg(not(feature = "cuda-dkr-catalog"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     {
         if std::env::var_os("DKR_EMBED_NATIVE_DIR").is_some() {
-            return Err(
-                "DKR_EMBED_NATIVE_DIR requires cuda-dkr-catalog (or compatibility cuda-dkr-s31)"
-                    .into(),
-            );
+            return Err("DKR_EMBED_NATIVE_DIR requires cuda-kernel-catalog".into());
         }
         Ok(())
     }

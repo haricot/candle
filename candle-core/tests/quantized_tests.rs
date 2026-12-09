@@ -1794,7 +1794,7 @@ fn bench_qmatmul_prefill_cpu() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 #[test]
 fn dkr_routed_mmvq_cuda_batch_and_dtype() -> Result<()> {
     let gpu = Device::new_cuda(0)?;
@@ -1819,7 +1819,7 @@ fn dkr_routed_mmvq_cuda_batch_and_dtype() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+#[cfg(feature = "cuda-kernel-catalog")]
 #[test]
 #[ignore = "requires a selected native DKR catalogue"]
 fn dkr_catalog_mmq_cuda_batch_and_dtype() -> Result<()> {

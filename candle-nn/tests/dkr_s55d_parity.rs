@@ -1,6 +1,6 @@
 //! S5.5d: identical-input numeric evidence for separate embedded PTX and
 //! Cudaforge CUBIN binaries. Each run serializes *every* output element.
-#![cfg(feature = "cuda-dkr-embedded")]
+#![cfg(feature = "cuda-kernel-catalog")]
 
 use candle::quantized::{
     fp4_e7c_runtime::{Fp4E7CLinear, Fp4Execution},

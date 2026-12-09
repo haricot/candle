@@ -3,16 +3,21 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use super::cuda::{QCudaStorage, MATRIX_ROW_PADDING};
+use super::cuda::QCudaStorage;
+#[cfg(not(feature = "cuda-kernel-catalog"))]
+use super::cuda::MATRIX_ROW_PADDING;
 use super::GgmlDType;
 use crate::cuda_backend::DeviceId;
 use crate::{backend::BackendStorage, CudaDevice, CudaStorage, DType, Result, Shape};
 
 use cudarc::driver::{CudaSlice, DevicePtr};
 
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 const Q8_1_BLOCK_SIZE: usize = 32;
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 const Q8_1_TYPE_SIZE: usize = 36; // 2 halves (4 bytes) + QK8_1 int8 = 4 + 32 = 36
 
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 #[inline]
 fn pad(p: usize, q: usize) -> usize {
     p.div_ceil(q) * q
@@ -35,6 +40,7 @@ fn supports(dtype: GgmlDType) -> bool {
     )
 }
 
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 const MMVQ_MAX_BATCH: usize = 8;
 
 // ---------------------------------------------------------------------------
@@ -84,7 +90,7 @@ fn workspace_ensure(
 // Launcher dispatch by weight dtype and output dtype.
 // ---------------------------------------------------------------------------
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 type PlainLauncher = unsafe extern "C" fn(
     vx: *const std::ffi::c_void,
     vy: *const std::ffi::c_void,
@@ -97,7 +103,7 @@ type PlainLauncher = unsafe extern "C" fn(
     stream: *mut std::ffi::c_void,
 );
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 fn plain_launcher_bf16(dtype: GgmlDType) -> Option<PlainLauncher> {
     use candle_kernels::ffi;
     let f: PlainLauncher = match dtype {
@@ -116,7 +122,7 @@ fn plain_launcher_bf16(dtype: GgmlDType) -> Option<PlainLauncher> {
     Some(f)
 }
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 fn plain_launcher_f16(dtype: GgmlDType) -> Option<PlainLauncher> {
     use candle_kernels::ffi;
     let f: PlainLauncher = match dtype {
@@ -135,7 +141,7 @@ fn plain_launcher_f16(dtype: GgmlDType) -> Option<PlainLauncher> {
     Some(f)
 }
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 fn plain_launcher_f32(dtype: GgmlDType) -> Option<PlainLauncher> {
     use candle_kernels::ffi;
     let f: PlainLauncher = match dtype {
@@ -161,7 +167,7 @@ fn plain_launcher_f32(dtype: GgmlDType) -> Option<PlainLauncher> {
 // S3.3: reuse the existing specialized device entries with the identical
 // launch geometry and Q8_1 workspace. Resolve both before launching either.
 // No host-side CUDA runtime launcher is needed on the selected path.
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 #[allow(clippy::too_many_arguments)]
 fn try_dkr_launch(
     dev: &CudaDevice,
@@ -199,11 +205,7 @@ fn try_dkr_launch(
         DType::F32 => "f32",
         _ => return Ok(false),
     };
-    let Some((quant, mat, qcfg, mcfg)) =
-        dev.dkr_mmvq_plan(codec, tag, k, k_padded, nrows, batch)?
-    else {
-        return Ok(false);
-    };
+    let (quant, mat, qcfg, mcfg) = dev.dkr_mmvq_plan(codec, tag, k, k_padded, nrows, batch)?;
     let k_i32 = k as i32;
     let padded_i32 = k_padded as i32;
     let rows_i32 = nrows as i32;
@@ -238,7 +240,7 @@ pub fn try_fwd(
     rhs: &CudaStorage,
     rhs_l: &crate::Layout,
 ) -> Result<Option<(CudaStorage, Shape)>> {
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle_kernels::ffi;
 
     // Gate checks.
@@ -262,9 +264,9 @@ pub fn try_fwd(
         return Ok(None);
     }
     let dev = qstorage.device();
-    #[cfg(feature = "cuda-dkr-catalog")]
-    let max_batch = dev.dkr_mmvq_max_batch().unwrap_or(MMVQ_MAX_BATCH);
-    #[cfg(not(feature = "cuda-dkr-catalog"))]
+    #[cfg(feature = "cuda-kernel-catalog")]
+    let max_batch = dev.dkr_mmvq_max_batch();
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let max_batch = MMVQ_MAX_BATCH;
     if b_size == 0 || b_size > max_batch {
         return Ok(None);
@@ -275,19 +277,16 @@ pub fn try_fwd(
         None => return Ok(None),
     };
 
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let stream_ptr = dev.cuda_stream().cu_stream() as *mut std::ffi::c_void;
-    let static_workspace = || {
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
+    let (k_padded, num_blocks_per_row, scratch_bytes) = {
         let padded = pad(k, MATRIX_ROW_PADDING);
         let blocks = padded / Q8_1_BLOCK_SIZE;
         (padded, blocks, b_size * blocks * Q8_1_TYPE_SIZE)
     };
-    #[cfg(feature = "cuda-dkr-catalog")]
-    let (k_padded, num_blocks_per_row, scratch_bytes) = dev
-        .dkr_mmvq_workspace(k, nrows, b_size)?
-        .unwrap_or_else(static_workspace);
-    #[cfg(not(feature = "cuda-dkr-catalog"))]
-    let (k_padded, num_blocks_per_row, scratch_bytes) = static_workspace();
+    #[cfg(feature = "cuda-kernel-catalog")]
+    let (k_padded, num_blocks_per_row, scratch_bytes) = dev.dkr_mmvq_workspace(k, nrows, b_size)?;
 
     let (scratch_ptr, _workspace_guard) = workspace_ensure(dev, scratch_bytes)?;
     let scratch_ptr = scratch_ptr as *mut std::ffi::c_void;
@@ -312,7 +311,7 @@ pub fn try_fwd(
             let rhs_ptr = rhs_addr as *const std::ffi::c_void;
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
-            #[cfg(feature = "cuda-dkr-catalog")]
+            #[cfg(feature = "cuda-kernel-catalog")]
             let launched = try_dkr_launch(
                 dev,
                 w_dtype,
@@ -328,23 +327,12 @@ pub fn try_fwd(
                 stride_col_y,
                 stride_col_dst,
             )?;
-            #[cfg(not(feature = "cuda-dkr-catalog"))]
-            let launched = false;
-            #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+            #[cfg(feature = "cuda-kernel-catalog")]
             if !launched {
                 crate::bail!("native MMVQ plan unavailable; static FFI disabled");
             }
-            #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
-            if !launched {
-                #[cfg(feature = "cuda-dkr-catalog")]
-                dkr_kernel_registry::telemetry::handle(
-                    dkr_kernel_registry::NATIVE_ABI,
-                    "fast_mmvq",
-                    "static_ffi",
-                    "",
-                    0,
-                )
-                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+            #[cfg(not(feature = "cuda-kernel-catalog"))]
+            {
                 unsafe {
                     ffi::launch_mmvq_gguf_quantize_q8_1_bf16(
                         rhs_ptr,
@@ -384,7 +372,7 @@ pub fn try_fwd(
             let rhs_ptr = rhs_addr as *const std::ffi::c_void;
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
-            #[cfg(feature = "cuda-dkr-catalog")]
+            #[cfg(feature = "cuda-kernel-catalog")]
             let launched = try_dkr_launch(
                 dev,
                 w_dtype,
@@ -400,23 +388,12 @@ pub fn try_fwd(
                 stride_col_y,
                 stride_col_dst,
             )?;
-            #[cfg(not(feature = "cuda-dkr-catalog"))]
-            let launched = false;
-            #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+            #[cfg(feature = "cuda-kernel-catalog")]
             if !launched {
                 crate::bail!("native MMVQ plan unavailable; static FFI disabled");
             }
-            #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
-            if !launched {
-                #[cfg(feature = "cuda-dkr-catalog")]
-                dkr_kernel_registry::telemetry::handle(
-                    dkr_kernel_registry::NATIVE_ABI,
-                    "fast_mmvq",
-                    "static_ffi",
-                    "",
-                    0,
-                )
-                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+            #[cfg(not(feature = "cuda-kernel-catalog"))]
+            {
                 unsafe {
                     ffi::launch_mmvq_gguf_quantize_q8_1_f16(
                         rhs_ptr,
@@ -456,7 +433,7 @@ pub fn try_fwd(
             let rhs_ptr = rhs_addr as *const std::ffi::c_void;
             let out_ptr = out_addr as *mut std::ffi::c_void;
 
-            #[cfg(feature = "cuda-dkr-catalog")]
+            #[cfg(feature = "cuda-kernel-catalog")]
             let launched = try_dkr_launch(
                 dev,
                 w_dtype,
@@ -472,23 +449,12 @@ pub fn try_fwd(
                 stride_col_y,
                 stride_col_dst,
             )?;
-            #[cfg(not(feature = "cuda-dkr-catalog"))]
-            let launched = false;
-            #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+            #[cfg(feature = "cuda-kernel-catalog")]
             if !launched {
                 crate::bail!("native MMVQ plan unavailable; static FFI disabled");
             }
-            #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
-            if !launched {
-                #[cfg(feature = "cuda-dkr-catalog")]
-                dkr_kernel_registry::telemetry::handle(
-                    dkr_kernel_registry::NATIVE_ABI,
-                    "fast_mmvq",
-                    "static_ffi",
-                    "",
-                    0,
-                )
-                .record(dkr_kernel_registry::telemetry::Event::FallbackSelected);
+            #[cfg(not(feature = "cuda-kernel-catalog"))]
+            {
                 unsafe {
                     ffi::launch_mmvq_gguf_quantize_q8_1_f32(
                         rhs_ptr,

@@ -99,7 +99,7 @@ fn sm61_simt_decode_weighted_fp16() -> Result<()> {
     )
 }
 
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 #[test]
 #[ignore = "requires a selected verified native DKR catalogue"]
 fn dkr_routed_gguf_moe_cuda() -> Result<()> {
@@ -133,7 +133,7 @@ fn dkr_routed_gguf_moe_cuda() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cuda-dkr-embedded")]
+#[cfg(feature = "cuda-kernel-catalog")]
 #[test]
 #[ignore = "SM61 headless archive only: six native GGUF MoE codecs"]
 fn dkr_s52_gguf_moe_six_codecs() -> Result<()> {

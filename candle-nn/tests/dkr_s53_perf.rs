@@ -1,6 +1,6 @@
 //! R1.24 S5.3: synchronized end-to-end CUDA operation timings.
 //! Tests are ignored by default. The Python headless harness chooses CUDA_CACHE_PATH.
-#![cfg(feature = "cuda-dkr-embedded")]
+#![cfg(feature = "cuda-kernel-catalog")]
 
 use candle::{
     quantized::{GgmlDType, QMatMul, QTensor},

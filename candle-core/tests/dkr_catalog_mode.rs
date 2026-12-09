@@ -1,11 +1,11 @@
-//! Explicit process-level qualification for the decoupled feature.
+//! Explicit process-level qualification for the catalogue feature.
 //! Invoke the ignored missing-provider test with all catalogue env vars unset
 //! and without DKR_EMBED_NATIVE_DIR at build time.
-#![cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
+#![cfg(feature = "cuda-kernel-catalog")]
 
 use candle_core::Device;
 
-#[cfg(not(feature = "cuda-dkr-embedded"))]
+#[cfg(not(candle_dkr_sealed))]
 #[test]
 #[ignore = "requires a build without embedded catalogue and no filesystem provider"]
 fn dkr_catalog_missing_provider_is_error() {
@@ -13,7 +13,7 @@ fn dkr_catalog_missing_provider_is_error() {
         Ok(_) => panic!("decoupled catalogue mode must not create a static-only device"),
         Err(e) => assert!(
             e.to_string()
-                .contains("cuda-dkr-catalog requires a verified native catalogue"),
+                .contains("cuda-kernel-catalog requires a verified native catalogue"),
             "unexpected CUDA device failure: {e}"
         ),
     }
@@ -33,7 +33,7 @@ fn dkr_catalog_builtin_ptx_omitted() {
     use candle_core::cuda_backend::kernels;
     assert!(
         !kernels::BUILTIN_PTX_ENABLED,
-        "catalogue-only test must not be unified with static legacy producer features"
+        "catalogue build must omit the traditional producer"
     );
     let modules = [
         kernels::AFFINE,
@@ -76,7 +76,7 @@ fn dkr_catalog_static_ffi_omitted() {
 #[test]
 #[ignore = "requires a selected native catalogue"]
 fn dkr_catalog_device_sample() -> candle_core::Result<()> {
-    #[cfg(feature = "cuda-dkr-embedded")]
+    #[cfg(candle_dkr_sealed)]
     assert!(std::env::var_os("CANDLE_DKR_S31_DIR").is_none());
     let started = std::time::Instant::now();
     let gpu = Device::new_cuda(0)?;
@@ -98,7 +98,7 @@ fn dkr_catalog_device_sample() -> candle_core::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "cuda-dkr-embedded")]
+#[cfg(candle_dkr_sealed)]
 #[test]
 #[ignore = "run in a process with MISTRALRS_DKR_ARTIFACT_SOURCE=filesystem"]
 fn dkr_embedded_rejects_filesystem() {
@@ -110,13 +110,13 @@ fn dkr_embedded_rejects_filesystem() {
         Ok(_) => panic!("filesystem override admitted"),
         Err(e) => assert!(
             e.to_string()
-                .contains("cuda-dkr-embedded requires embedded artifact source"),
+                .contains("sealed CUDA catalogue requires embedded artifact source"),
             "{e}"
         ),
     }
 }
 
-#[cfg(feature = "cuda-dkr-embedded")]
+#[cfg(candle_dkr_sealed)]
 #[test]
 #[ignore = "run in a process with CANDLE_DKR_S31_DIR set"]
 fn dkr_embedded_rejects_directory_override() {
@@ -125,7 +125,7 @@ fn dkr_embedded_rejects_directory_override() {
         Ok(_) => panic!("runtime directory override admitted"),
         Err(e) => assert!(
             e.to_string()
-                .contains("cuda-dkr-embedded forbids CANDLE_DKR_S31_DIR"),
+                .contains("sealed CUDA catalogue forbids CANDLE_DKR_S31_DIR"),
             "{e}"
         ),
     }

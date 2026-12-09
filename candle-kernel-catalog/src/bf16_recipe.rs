@@ -33,27 +33,11 @@ impl Bf16Recipe {
     }
 }
 
-/// Historical static compatibility policy, ONLY used without a native
-/// catalogue. Preserve the feature's existing pre-Ampere boundary.
-pub fn legacy_static_matmul(cc: u32) -> Bf16MatmulRoute {
-    if cc < 80 {
-        Bf16MatmulRoute::WidenF32
-    } else {
-        Bf16MatmulRoute::Native
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn dkr_bf16_recipe_legacy_routes() {
-        for cc in [50, 60, 61, 70, 75, 79] {
-            assert_eq!(legacy_static_matmul(cc), Bf16MatmulRoute::WidenF32);
-        }
-        for cc in [80, 86, 89, 90, 100, 120] {
-            assert_eq!(legacy_static_matmul(cc), Bf16MatmulRoute::Native);
-        }
+    fn dkr_bf16_s31_recipe_preserves_widening_and_cast_abi() {
         assert_eq!(S31_BF16.matmul, Bf16MatmulRoute::WidenF32);
         assert_eq!(S31_BF16.route_id(), "cublas-sgemm-f32-round-bf16");
         assert_eq!(S31_BF16.cast_symbols(), ["cast_bf16_f32", "cast_f32_bf16"]);

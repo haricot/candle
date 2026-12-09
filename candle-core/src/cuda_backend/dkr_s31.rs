@@ -1,5 +1,4 @@
-//! Opt-in, strict external module loading. Only trusted local packages.
-//! Embedded modules remain available when the provider is not selected.
+//! Strict catalogue loading from a trusted local directory or sealed build input.
 //! Reuse Candle's original ABI, context, stream, module cache and launch path.
 
 use super::WrapErr;
@@ -95,14 +94,14 @@ impl ExternalModules {
             // The deployment binary cannot be redirected to filesystem packages.
             if let Some(source) = std::env::var_os("MISTRALRS_DKR_ARTIFACT_SOURCE") {
                 if source != "embedded" {
-                    crate::bail!("cuda-dkr-embedded requires embedded artifact source");
+                    crate::bail!("sealed CUDA catalogue requires embedded artifact source");
                 }
             }
             if std::env::var_os("CANDLE_DKR_S31_DIR").is_some() {
-                crate::bail!("cuda-dkr-embedded forbids CANDLE_DKR_S31_DIR runtime override");
+                crate::bail!("sealed CUDA catalogue forbids CANDLE_DKR_S31_DIR runtime override");
             }
             if embedded::ROOT.is_none() {
-                crate::bail!("cuda-dkr-embedded missing build-verified catalogue");
+                crate::bail!("sealed CUDA catalogue missing build-verified catalogue");
             }
         }
         let source = std::env::var("MISTRALRS_DKR_ARTIFACT_SOURCE").unwrap_or_else(|_| {
@@ -474,7 +473,7 @@ mod tests {
         println!("DKR_R124_S55C_ATTESTATION_TEST=PASS families=25 recipes=4 codecs=10");
     }
 
-    #[cfg(feature = "cuda-dkr-neutral-recipes")]
+    #[cfg(candle_dkr_recipes)]
     #[test]
     fn dkr_s55b_typed_recipes_match_qualified_s31() {
         // Frozen S31 values are an independent test oracle only.
@@ -649,7 +648,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "cuda-dkr-neutral-mmq")]
+    #[cfg(candle_dkr_mmq)]
     #[test]
     fn dkr_s55a_neutral_mmq_matches_frozen_s31_qualified_shapes() {
         let neutral = neutral_mmq::RECIPE.expect("qualified MMQ table");

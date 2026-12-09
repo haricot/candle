@@ -66,10 +66,7 @@ pub(super) fn same_output(
     Ok(())
 }
 
-#[cfg(all(
-    feature = "cuda",
-    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
-))]
+#[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
 pub(super) mod gpu {
     use super::*;
     use candle::cuda_backend::kernels;

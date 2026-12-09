@@ -156,8 +156,7 @@ mod tests {
                 assert!(!ptx.is_empty());
             }
         }
-        let expected =
-            !cfg!(feature = "cuda-dkr-catalog") || cfg!(feature = "cuda-dkr-hybrid-static");
+        let expected = !cfg!(feature = "cuda-kernel-catalog");
         assert_eq!(BUILTIN_PTX_ENABLED, expected);
         assert_eq!(STATIC_FFI_ENABLED, expected);
         assert_eq!(MOE_ALIGN.index(), modules.len());

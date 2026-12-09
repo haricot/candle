@@ -1,31 +1,18 @@
 // Adapted from https://github.com/guoqingbao/attention.rs/blob/main/src/moe.rs
 #[cfg(feature = "cutile")]
 pub mod cutile;
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 mod dkr_moe;
 #[cfg(test)]
 mod wmma_benchmark;
-#[cfg(all(
-    test,
-    feature = "cuda",
-    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
-))]
+#[cfg(all(test, feature = "cuda", not(feature = "cuda-kernel-catalog")))]
 mod wmma_gguf_ptx;
-#[cfg(all(
-    feature = "cuda",
-    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
-))]
+#[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
 mod wmma_ptx;
-#[cfg(all(
-    feature = "cuda",
-    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
-))]
+#[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
 const DENSE_WMMA_PILOT: &str = "CANDLE_MOE_DENSE_WMMA";
 
-#[cfg(all(
-    feature = "cuda",
-    any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31")
-))]
+#[cfg(all(feature = "cuda", not(feature = "cuda-kernel-catalog")))]
 use candle::cuda_backend::kernels::{
     ffi,
     moe_selection::{compiled_moe_backend, MoeBackend},
@@ -44,14 +31,14 @@ pub fn moe_gemm(
     topk: usize,
     is_prefill: bool,
 ) -> Result<Tensor> {
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::cuda_backend::cudarc::driver::DevicePtr;
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::DType;
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use half::{bf16, f16};
 
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     fn cuda_fwd<
         T: candle::cuda_backend::CudaDType + candle::cuda_backend::cudarc::driver::DeviceRepr,
     >(
@@ -126,7 +113,7 @@ pub fn moe_gemm(
         let stream = dev.cuda_stream().cu_stream() as i64;
         use core::ffi::c_void;
 
-        #[cfg(feature = "cuda-dkr-catalog")]
+        #[cfg(feature = "cuda-kernel-catalog")]
         candle::cuda_backend::dkr_telemetry::handle(
             "candle.native.ptx.v1",
             "moe_simt_f16",
@@ -200,27 +187,24 @@ pub fn moe_gemm(
         Ok(output)
     }
 
-    #[cfg(feature = "cuda-dkr-catalog")]
-    if input
-        .device()
-        .as_cuda_device()?
-        .dkr_moe_admit(false, input.dtype())?
+    #[cfg(feature = "cuda-kernel-catalog")]
     {
-        return dkr_moe::simt(
+        let _ = is_prefill;
+
+        input
+            .device()
+            .as_cuda_device()?
+            .dkr_moe_admit(false, input.dtype())?;
+        dkr_moe::simt(
             input,
             weights,
             topk_weights,
             sorted_token_ids,
             experts_ids,
             topk,
-        );
+        )
     }
-    #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
-    {
-        let _ = is_prefill;
-        candle::bail!("native MoE provider unavailable; static FFI disabled");
-    }
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     {
         // U2 promotion gate: once the physical parity/performance matrix in
         // DKR-CATALOG.md passes, remove this switch and the dense legacy
@@ -303,17 +287,17 @@ pub fn moe_gemm_gguf(
     is_prefill: bool,
     dtype: candle::DType,
 ) -> Result<Tensor> {
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::cuda_backend::cudarc::driver::DevicePtr;
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::quantized::GgmlDType;
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use candle::DType;
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     use half::{bf16, f16};
 
     #[allow(clippy::too_many_arguments)]
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     fn cuda_fwd(
         input: &Tensor,
         weights: &QTensor,
@@ -383,7 +367,7 @@ pub fn moe_gemm_gguf(
         use core::ffi::c_void;
 
         assert!(size_k % 8 == 0, "size_k must divisible by 8");
-        #[cfg(feature = "cuda-dkr-catalog")]
+        #[cfg(feature = "cuda-kernel-catalog")]
         candle::cuda_backend::dkr_telemetry::handle(
             "candle.native.ptx.v1",
             "moe_gguf",
@@ -467,28 +451,24 @@ pub fn moe_gemm_gguf(
         Ok(output)
     }
 
-    #[cfg(feature = "cuda-dkr-catalog")]
-    if input
-        .device()
-        .as_cuda_device()?
-        .dkr_moe_admit(true, input.dtype())?
+    #[cfg(feature = "cuda-kernel-catalog")]
     {
-        return dkr_moe::gguf(
+        let _ = is_prefill;
+        let _ = dtype;
+        input
+            .device()
+            .as_cuda_device()?
+            .dkr_moe_admit(true, input.dtype())?;
+        dkr_moe::gguf(
             input,
             weights,
             topk_weights,
             sorted_token_ids,
             experts_ids,
             topk,
-        );
+        )
     }
-    #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
-    {
-        let _ = is_prefill;
-        let _ = dtype;
-        candle::bail!("native MoE provider unavailable; static FFI disabled");
-    }
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     {
         match input.dtype() {
             DType::F32 => cuda_fwd(

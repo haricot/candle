@@ -1,23 +1,27 @@
 # CUDA kernel catalogue (migration)
 
-- `cuda` retains Candle's traditional CUDA kernel producer.
-- `cuda-kernel-catalog` selects the catalogue consumer, including on
-  `candle-nn`. The historical `cuda-dkr-catalog` name remains compatible.
-  The consumer does not compile Candle's built-in PTX or static FFI unless
-  a legacy hybrid feature is explicitly enabled.
-- Set `DKR_EMBED_NATIVE_DIR` to an absolute path to the qualified native
-  catalogue before building. To embed verified MMQ geometry, set
-  `DKR_EMBED_S55_MMQ_DIR`. To embed the companion FP8, FP4, BF16 and
-  routed launch recipes, set `DKR_EMBED_S55B_RECIPES_DIR` as well. These
-  two capabilities do not require their legacy Cargo feature switches.
-  Embedded recipes never apply to a filesystem provider selected at runtime.
-- With `cuda-kernel-catalog`, `DKR_EMBED_CUBIN_DIR` opts into sealed CUBIN
-  deployment. Also supplying `DKR_EMBED_S55C_CUDAFORGE_DIR` requires all
-  companion manifests and selects the qualified CUBIN-first image policy;
-  an incomplete or inconsistent bundle fails the build. The existing
-  strict aliases preserve their original behavior. A sealed binary does
-  not accept a replacement filesystem catalogue or fall back to built-in
-  PTX.
+- Use `cuda` for Candle's traditional built-in kernels. It does not need a
+  catalogue or an input bundle.
+- Use `cuda-kernel-catalog` for verified native and typed images. This is the
+  only catalogue feature; use it on the consuming Candle crate. Catalogue
+  builds contain neither built-in PTX nor the traditional static CUDA archive.
+- Without embedded input, set `CANDLE_DKR_S31_DIR` to an absolute path to the
+  trusted native catalogue at runtime. A missing, incomplete or incompatible
+  catalogue is an error, not a request for built-in kernels.
+- To seal a catalogue at build time, set `DKR_EMBED_NATIVE_DIR`. The build
+  inputs select optional deployment capabilities: `DKR_EMBED_CUBIN_DIR` adds
+  verified CUBIN images; `DKR_EMBED_S55_MMQ_DIR` adds verified MMQ geometry;
+  `DKR_EMBED_S55B_RECIPES_DIR` adds the typed companion recipes. Adding
+  `DKR_EMBED_S55C_CUDAFORGE_DIR` requires all companion inputs and selects
+  the qualified CUBIN-first image policy. Sealed builds reject runtime
+  catalogue overrides.
+
+**Migration from old feature names:** remove `cuda-dkr-*` and
+`cuda-legacy-*` from consumers. Select either traditional `cuda` or
+`cuda-kernel-catalog` plus the matching input bundle. The old hybrid and
+typed-only feature combinations are not modes of this branch. The software
+BF16, FP8 and NVFP4 variants remain available in the qualified SM61 catalogue;
+the ordinary CUDA producer no longer accepts feature switches for them.
 
 The CUBIN companion must cover exactly the verified PTX inventory, with the
 same target, PTX digest and per-image provenance. Its toolkit release string
@@ -44,11 +48,7 @@ This checks admission and the Rust build, not kernel execution. The native
 bundle does not cover cuTile routing alignment or traditional WMMA launchers.
 The traditional cuTile build now loads its two routing-alignment kernels as
 PTX through Candle's driver cache instead of linking a host launcher. The
-frozen SM61 bundle is unchanged; catalogue builds still cannot opt into
-cuTile unless using the existing non-sealed hybrid build.
-
-The legacy BF16/FP8/FP4 feature names still select their historical kernels in
-hybrid builds; they are not needed by the sealed catalogue consumer.
+frozen SM61 bundle is unchanged; use traditional CUDA for cuTile.
 
 For the cuTile alignment change, the direct driver launch retains both original
 kernel launch geometries and the original scatter order guarantees. Check the
@@ -110,11 +110,9 @@ native and typed artifacts separate and include the verified target and
 representation digests when applicable. Caller-supplied PTX keeps its
 name-based API and a separate key namespace, but now shares the module and
 entry cache. The first successful load binds the name to the module for that
-device; use a different name for different PTX. The canonical
-`cuda-kernel-catalog` feature also exposes the typed transport, without
-allowing the typed-only compatibility alias to bypass native catalogue
-admission. Transformers and PyO3 forward the canonical feature; historical
-downstream aliases retain their existing purpose.
+device; use a different name for different PTX. The
+`cuda-kernel-catalog` feature also exposes the typed transport. Transformers
+and PyO3 forward the same feature.
 
 The Rust package `candle-kernel-catalog` holds the host-side S3.1 ABI and
 launch recipes shared by the producer, build verifier and runtime. It has

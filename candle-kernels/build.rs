@@ -3,16 +3,7 @@ use std::env;
 use std::path::PathBuf;
 
 const CUTILE_FEATURE: &str = "CARGO_FEATURE_CUTILE";
-const LEGACY_BF16_FEATURE: &str = "CARGO_FEATURE_CUDA_LEGACY_BF16";
-const LEGACY_FP8_FEATURE: &str = "CARGO_FEATURE_CUDA_LEGACY_FP8";
-const LEGACY_FP4_FEATURE: &str = "CARGO_FEATURE_CUDA_LEGACY_FP4";
-const CATALOG_FEATURE: &str = "CARGO_FEATURE_CUDA_DKR_CATALOG";
-
-const HYBRID_STATIC_FEATURE: &str = "CARGO_FEATURE_CUDA_DKR_HYBRID_STATIC";
-
-fn builtin_ptx_enabled(catalog: bool, hybrid_static: bool) -> bool {
-    !catalog || hybrid_static
-}
+const CATALOG_FEATURE: &str = "CARGO_FEATURE_CUDA_KERNEL_CATALOG";
 
 fn main() -> Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
@@ -21,30 +12,9 @@ fn main() -> Result<()> {
     println!("cargo::rerun-if-changed=src/cuda_utils.cuh");
     println!("cargo::rerun-if-changed=src/binary_op_macros.cuh");
     println!("cargo::rerun-if-env-changed=CUDA_COMPUTE_CAP");
-    println!("cargo::rerun-if-env-changed={LEGACY_BF16_FEATURE}");
-    println!("cargo::rerun-if-env-changed={LEGACY_FP8_FEATURE}");
-    println!("cargo::rerun-if-env-changed={LEGACY_FP4_FEATURE}");
     println!("cargo::rerun-if-env-changed={CATALOG_FEATURE}");
-    println!("cargo::rerun-if-env-changed={HYBRID_STATIC_FEATURE}");
     println!("cargo::rustc-check-cfg=cfg(candle_builtin_ptx)");
-    let compile_ptx = builtin_ptx_enabled(
-        env::var_os(CATALOG_FEATURE).is_some(),
-        env::var_os(HYBRID_STATIC_FEATURE).is_some(),
-    );
-
-    const SEALED_INPUTS: [&str; 2] = ["DKR_EMBED_CUBIN_DIR", "DKR_EMBED_S55C_CUDAFORGE_DIR"];
-    for name in SEALED_INPUTS {
-        println!("cargo::rerun-if-env-changed={name}");
-    }
-    println!("cargo::rerun-if-env-changed=CARGO_FEATURE_CUDA_DKR_EMBEDDED");
-    let sealed = env::var_os("CARGO_FEATURE_CUDA_DKR_EMBEDDED").is_some()
-        || (env::var_os("CARGO_FEATURE_CUDA_KERNEL_CATALOG").is_some()
-            && SEALED_INPUTS
-                .into_iter()
-                .any(|name| env::var_os(name).is_some()));
-    if sealed && compile_ptx {
-        panic!("sealed CUDA catalogue forbids built-in CUDA producer features");
-    }
+    let compile_ptx = env::var_os(CATALOG_FEATURE).is_none();
     println!("cargo:rustc-check-cfg=cfg(candle_static_ffi)");
     println!("cargo:rustc-check-cfg=cfg(candle_moe_wmma)");
     // The native consumer needs module identities only, not a CUDA
@@ -66,31 +36,17 @@ fn main() -> Result<()> {
     if compute_cap >= 70 {
         println!("cargo:rustc-cfg=candle_moe_wmma");
     }
-    let legacy_bf16 = compute_cap < 80 && env::var_os(LEGACY_BF16_FEATURE).is_some();
-    let legacy_fp8 = compute_cap < 89 && env::var_os(LEGACY_FP8_FEATURE).is_some();
-
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rustc-cfg=candle_builtin_ptx");
     println!("cargo:warning=CANDLE_DKR_BUILTIN_PTX=enabled");
     let ptx_path = out_dir.join("ptx.rs");
-    let mut ptx_builder = KernelBuilder::new()
+    let ptx_builder = KernelBuilder::new()
         .compute_cap(compute_cap)
         .source_dir("src")
         .exclude(&["moe_*.cu", "mmvq_gguf.cu", "mmq_*.cu"])
         .arg("--expt-relaxed-constexpr")
         .arg("-std=c++17")
         .arg("-O3");
-
-    if legacy_bf16 {
-        ptx_builder = ptx_builder.arg("-DCANDLE_CUDA_BF16_FALLBACK=1");
-    }
-    if legacy_fp8 {
-        ptx_builder = ptx_builder.arg("-DCANDLE_CUDA_LEGACY_FP8=1");
-    }
-    // Software NVFP4 is opt-in. MXFP4 remains on the standard GGUF path.
-    if env::var_os(LEGACY_FP4_FEATURE).is_some() {
-        ptx_builder = ptx_builder.arg("-DCANDLE_CUDA_LEGACY_FP4=1");
-    }
 
     let bindings = ptx_builder.build_ptx()?;
     bindings.write(&ptx_path)?;
@@ -136,7 +92,7 @@ fn main() -> Result<()> {
             .write(out_dir.join("moe_wmma_gguf_ptx.rs"))?;
     }
 
-    // Static/hybrid compatibility only: native catalogue returned above.
+    // Traditional producer only: native catalogue returned above.
     let mut moe_sources = vec![
         "src/moe/moe_gguf.cu",
         "src/moe/moe_simt_f16.cu",
@@ -170,10 +126,6 @@ fn main() -> Result<()> {
         .arg("--expt-relaxed-constexpr")
         .arg("-std=c++17")
         .arg("-O3");
-
-    if legacy_bf16 {
-        moe_builder = moe_builder.arg("-DCANDLE_CUDA_BF16_FALLBACK=1");
-    }
 
     // BF16 WMMA fragments require Ampere.
     if compute_cap < 80 {

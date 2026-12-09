@@ -1,13 +1,11 @@
-//! Translate explicit compatibility flags and bundle inputs into deployment policy.
+//! Derive the deployment mode from catalogue inputs, not from Cargo aliases.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Inputs {
-    pub unified: bool,
-    pub legacy_sealed: bool,
-    pub legacy_cubin: bool,
-    pub legacy_attested: bool,
-    pub legacy_qualified_default: bool,
-    pub cubin_input: bool,
-    pub attestation_input: bool,
+    pub native: bool,
+    pub cubin: bool,
+    pub mmq: bool,
+    pub recipes: bool,
+    pub attestation: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -15,19 +13,24 @@ pub(super) struct Deployment {
     pub sealed: bool,
     pub cubin: bool,
     pub attested: bool,
-    pub qualified_default: bool,
 }
 
 impl Deployment {
-    pub(super) fn select(input: Inputs) -> Self {
-        let bundle = input.unified && input.attestation_input;
-        let cubin = input.legacy_cubin || (input.unified && input.cubin_input) || bundle;
-        Self {
-            sealed: input.legacy_sealed || cubin,
-            cubin,
-            attested: input.legacy_attested || bundle,
-            qualified_default: input.legacy_qualified_default || bundle,
+    pub(super) fn select(input: Inputs) -> Result<Self, &'static str> {
+        if !input.native && (input.cubin || input.mmq || input.recipes || input.attestation) {
+            return Err("companion catalogue inputs require DKR_EMBED_NATIVE_DIR");
         }
+        if input.recipes && !input.mmq {
+            return Err("derived kernel recipes require DKR_EMBED_S55_MMQ_DIR");
+        }
+        if input.attestation && (!input.cubin || !input.recipes) {
+            return Err("Cudaforge attestation requires CUBIN and verified neutral recipes");
+        }
+        Ok(Self {
+            sealed: input.native,
+            cubin: input.cubin,
+            attested: input.attestation,
+        })
     }
 }
 
@@ -36,48 +39,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unrelated_cuda_build_ignores_catalogue_inputs() {
-        let policy = Deployment::select(Inputs {
-            cubin_input: true,
-            attestation_input: true,
-            ..Default::default()
-        });
-        assert!(!policy.sealed && !policy.cubin && !policy.attested && !policy.qualified_default);
-    }
-
-    #[test]
-    fn unified_feature_uses_cubin_and_only_an_attestation_selects_qualified_default() {
-        let bare = Inputs {
-            unified: true,
-            ..Default::default()
+    fn selects_filesystem_sealed_ptx_cubin_and_attested_deployments() {
+        let filesystem = Deployment::select(Inputs::default()).unwrap();
+        assert!(!filesystem.sealed && !filesystem.cubin && !filesystem.attested);
+        let native = Inputs {
+            native: true,
+            ..Inputs::default()
         };
-        assert!(!Deployment::select(bare).sealed);
-        let cubin = Deployment::select(Inputs {
-            cubin_input: true,
-            ..bare
-        });
-        assert!(cubin.sealed && cubin.cubin && !cubin.attested && !cubin.qualified_default);
+        let ptx = Deployment::select(native).unwrap();
+        assert!(ptx.sealed && !ptx.cubin && !ptx.attested);
+        let cubin = Inputs {
+            cubin: true,
+            ..native
+        };
+        let sealed = Deployment::select(cubin).unwrap();
+        assert!(sealed.sealed && sealed.cubin && !sealed.attested);
         let bundle = Deployment::select(Inputs {
-            attestation_input: true,
-            ..bare
-        });
-        assert!(bundle.sealed && bundle.cubin && bundle.attested && bundle.qualified_default);
+            mmq: true,
+            recipes: true,
+            attestation: true,
+            ..cubin
+        })
+        .unwrap();
+        assert!(bundle.sealed && bundle.cubin && bundle.attested);
     }
 
     #[test]
-    fn legacy_flags_keep_sealed_ptx_and_attested_cubin_only_modes() {
-        let ptx = Deployment::select(Inputs {
-            legacy_sealed: true,
-            ..Default::default()
-        });
-        assert!(ptx.sealed && !ptx.cubin && !ptx.attested && !ptx.qualified_default);
-        let old_bundle = Deployment::select(Inputs {
-            legacy_sealed: true,
-            legacy_cubin: true,
-            legacy_attested: true,
-            ..Default::default()
-        });
-        assert!(old_bundle.sealed && old_bundle.cubin && old_bundle.attested);
-        assert!(!old_bundle.qualified_default);
+    fn rejects_incomplete_bundles() {
+        for input in [
+            Inputs {
+                cubin: true,
+                ..Inputs::default()
+            },
+            Inputs {
+                mmq: true,
+                ..Inputs::default()
+            },
+            Inputs {
+                native: true,
+                recipes: true,
+                ..Inputs::default()
+            },
+            Inputs {
+                native: true,
+                cubin: true,
+                attestation: true,
+                ..Inputs::default()
+            },
+            Inputs {
+                native: true,
+                mmq: true,
+                recipes: true,
+                attestation: true,
+                ..Inputs::default()
+            },
+        ] {
+            assert!(Deployment::select(input).is_err());
+        }
     }
 }

@@ -135,7 +135,7 @@ mod tests {
     // External typed-only deployment intentionally keeps Candle's regular
     // CUDA tensor/FFI producers enabled. Unlike the native sealed catalogue,
     // its feature must not disable standard allocations/conversions/MoE.
-    #[cfg(not(feature = "cuda-dkr-catalog"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     #[test]
     fn typed_only_preserves_standard_candle_cuda_kernels() {
         assert!(crate::cuda_backend::kernels::BUILTIN_PTX_ENABLED);

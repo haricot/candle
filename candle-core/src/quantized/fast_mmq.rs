@@ -3,14 +3,14 @@
 
 use std::cell::RefCell;
 use std::collections::{hash_map::Entry, HashMap};
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 use std::sync::{Mutex, OnceLock};
 use std::thread::LocalKey;
 
 use super::cuda::{QCudaStorage, MATRIX_ROW_PADDING};
 use super::GgmlDType;
 use crate::cuda_backend::DeviceId;
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 use crate::cuda_backend::WrapErr;
 use crate::{backend::BackendStorage, CudaDevice, CudaStorage, DType, Result, Shape};
 
@@ -73,7 +73,7 @@ fn ds_layout_for(dtype: GgmlDType) -> DsLayout {
     }
 }
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 type QuantizeLauncher = unsafe extern "C" fn(
     x: *const std::ffi::c_void,
     ids: *const i32,
@@ -90,7 +90,7 @@ type QuantizeLauncher = unsafe extern "C" fn(
     stream: *mut std::ffi::c_void,
 ) -> i32;
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 fn quantize_launcher(layout: DsLayout) -> QuantizeLauncher {
     use candle_kernels::ffi;
     match layout {
@@ -100,7 +100,7 @@ fn quantize_launcher(layout: DsLayout) -> QuantizeLauncher {
     }
 }
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 type MmqLauncher = unsafe extern "C" fn(
     tmp_fixup: *mut std::ffi::c_void,
     x: *const std::ffi::c_void,
@@ -118,7 +118,7 @@ type MmqLauncher = unsafe extern "C" fn(
     stream: *mut std::ffi::c_void,
 ) -> i32;
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 fn mmq_launcher(dtype: GgmlDType) -> Option<MmqLauncher> {
     use candle_kernels::ffi;
     let f: MmqLauncher = match dtype {
@@ -145,7 +145,7 @@ type Workspaces = RefCell<HashMap<DeviceId, CudaSlice<u8>>>;
 
 thread_local! {
     static MMQ_WORKSPACE: Workspaces = RefCell::new(HashMap::new());
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     static FIXUP_WORKSPACE: Workspaces = RefCell::new(HashMap::new());
 }
 
@@ -176,7 +176,7 @@ fn with_workspace<T>(
 // Per-device info cache (compute capability, SM count, etc.)
 // ---------------------------------------------------------------------------
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 #[derive(Clone, Copy)]
 struct DeviceInfo {
     cc: i32,
@@ -185,10 +185,10 @@ struct DeviceInfo {
     warp_size: i32,
 }
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 static DEVICE_INFO: OnceLock<Mutex<HashMap<DeviceId, DeviceInfo>>> = OnceLock::new();
 
-#[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+#[cfg(not(feature = "cuda-kernel-catalog"))]
 fn get_device_info(dev: &CudaDevice) -> DeviceInfo {
     use cudarc::driver::{result, sys};
     let map = DEVICE_INFO.get_or_init(|| Mutex::new(HashMap::new()));
@@ -250,7 +250,7 @@ fn get_device_info(dev: &CudaDevice) -> DeviceInfo {
 // The catalogue selects the qualified native launch recipe. Retain a bounded
 // thread-local plan cache, including resolved functions and launch configs.
 // No static fixup buffer is needed for conventional tiling.
-#[cfg(feature = "cuda-dkr-catalog")]
+#[cfg(feature = "cuda-kernel-catalog")]
 mod external {
     use super::*;
     use crate::cuda_backend::WrapErr;
@@ -462,8 +462,6 @@ pub fn try_fwd(
     };
 
     let dev = qstorage.device();
-    #[cfg(feature = "cuda-dkr-catalog")]
-    let use_external = dev.dkr_mmq_enabled();
     if rhs.device().id() != dev.id() {
         crate::bail!("GGUF MMQ requires same-device inputs");
     }
@@ -478,7 +476,7 @@ pub fn try_fwd(
         crate::bail!("GGUF MMQ geometry exceeds native ABI");
     }
     let stream = dev.cuda_stream();
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let stream_ptr = stream.cu_stream() as *mut std::ffi::c_void;
 
     // MMQ quantize expects f32 input. Convert if needed.
@@ -507,7 +505,7 @@ pub fn try_fwd(
         rhs_f32_slice.slice(o1..o2)
     };
     let (rhs_addr, rhs_guard) = rhs_f32_slice.device_ptr(&stream);
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let rhs_ptr = rhs_addr as *const std::ffi::c_void;
 
     // Compute padded dimensions
@@ -523,15 +521,15 @@ pub fn try_fwd(
     let workspace_bytes = workspace_main + workspace_extra;
 
     let (weight_ptr, weight_guard) = qstorage.device_ptr_with_guard(&stream)?;
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let stride_row_x = (k / qk) as i64;
 
     let mut out = unsafe { dev.alloc::<f32>(nrows * b_size)? };
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let stride_col_dst = nrows as i64;
 
     let (out_addr, out_guard) = out.device_ptr_mut(&stream);
-    #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+    #[cfg(not(feature = "cuda-kernel-catalog"))]
     let out_ptr = out_addr as *mut std::ffi::c_void;
 
     with_workspace(
@@ -540,9 +538,9 @@ pub fn try_fwd(
         &stream,
         workspace_bytes,
         |scratch_addr| {
-            #[cfg(feature = "cuda-dkr-catalog")]
-            if use_external {
-                return external::launch(
+            #[cfg(feature = "cuda-kernel-catalog")]
+            {
+                external::launch(
                     dev,
                     w_dtype,
                     k,
@@ -553,14 +551,9 @@ pub fn try_fwd(
                     scratch_addr,
                     weight_ptr as u64,
                     out_addr,
-                );
+                )
             }
-
-            #[cfg(all(feature = "cuda-dkr-catalog", not(feature = "cuda-dkr-s31")))]
-            {
-                crate::bail!("native MMQ plan unavailable; static FFI disabled");
-            }
-            #[cfg(any(not(feature = "cuda-dkr-catalog"), feature = "cuda-dkr-s31"))]
+            #[cfg(not(feature = "cuda-kernel-catalog"))]
             {
                 let di = get_device_info(dev);
                 stream.context().bind_to_thread().w()?;
@@ -626,7 +619,7 @@ pub fn try_fwd(
                     launch(0)?;
                 }
 
-                #[cfg(feature = "cuda-dkr-catalog")]
+                #[cfg(feature = "cuda-kernel-catalog")]
                 dkr_kernel_registry::telemetry::handle(
                     dkr_kernel_registry::NATIVE_ABI,
                     "fast_mmq",

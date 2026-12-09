@@ -6,7 +6,7 @@ use half::f16;
 /// K alignment of the F8E-v1 packed checkpoint layout.
 pub(crate) const F8E_V1_K_ALIGNMENT: usize = 128;
 
-#[cfg(any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp8"))]
+#[cfg(feature = "cuda-kernel-catalog")]
 const _: () = assert!(F8E_V1_K_ALIGNMENT == super::fp8_recipe::S31_FP8.k_alignment);
 
 pub fn e4m3fn_decode(byte: u8) -> f32 {
@@ -27,13 +27,7 @@ pub fn e4m3fn_decode(byte: u8) -> f32 {
     }
 }
 
-#[cfg(any(
-    test,
-    all(
-        feature = "cuda",
-        any(feature = "cuda-dkr-catalog", feature = "cuda-legacy-fp8")
-    )
-))]
+#[cfg(any(test, all(feature = "cuda", feature = "cuda-kernel-catalog")))]
 pub(crate) fn checked_f16_weight(value: f32) -> Result<f16> {
     let rounded = f16::from_f32(value);
     if !value.is_finite() || !rounded.is_finite() {

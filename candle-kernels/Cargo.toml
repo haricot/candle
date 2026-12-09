@@ -13,18 +13,9 @@ license = "MIT OR Apache-2.0"
 candle-kernel-catalog = { path = "../candle-kernel-catalog", version = "0.11.1" }
 
 [features]
-# Omit the built-in PTX compiler for the native catalogue consumer.
-# Explicit legacy features retain the hybrid/static compatibility path.
-cuda-dkr-catalog = []
-cuda-kernel-catalog = ["cuda-dkr-catalog"]
-cuda-dkr-embedded = ["cuda-dkr-catalog"]
+# Omit the traditional producer when consuming a verified catalogue.
+cuda-kernel-catalog = []
 cutile = []
-# Internal marker for legacy features that still need the traditional producer.
-# Keep the individual flags because they select different numerical kernels.
-cuda-dkr-hybrid-static = []
-cuda-legacy-bf16 = ["cuda-dkr-hybrid-static"]
-cuda-legacy-fp8 = ["cuda-dkr-hybrid-static"]
-cuda-legacy-fp4 = ["cuda-dkr-hybrid-static"]
 
 [build-dependencies]
 cudaforge = "0.1.6"
