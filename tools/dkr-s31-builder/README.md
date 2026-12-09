@@ -185,3 +185,41 @@ The counters represent host submissions, not completed kernels or CUDA Graph
 replays; no synchronization is inserted. Snapshot explicitly after work has
 quiesced via dkr_telemetry::snapshot_json() or EvidenceGuard; per-test nextest
 processes must export separate snapshots. Disable telemetry for benchmarks.
+
+## Convert existing V1 bundles for the generic consumer
+
+Build the converter from this legacy tools checkout:
+
+```sh
+cargo build --manifest-path tools/dkr-s31-builder/Cargo.toml --bin dkr-s31-migrate
+```
+
+The executable is independent of the checkout at runtime. It does not need
+NVCC, ptxas or a GPU. It verifies the old native module ABI/manifests, stages
+a snapshot, and writes a new V2 directory. Use an existing parent directory
+and a fresh output name; the tool never rewrites an input catalog or replaces
+an existing output.
+
+```sh
+dkr-s31-migrate --native /handoff/old-native --out /handoff/new-catalogue
+```
+
+To also carry forward a qualified S5.5c bundle and its CUBIN-first policy:
+
+```sh
+dkr-s31-migrate \
+  --native /handoff/old-native \
+  --cubins /handoff/old-cubin-inventory \
+  --mmq /handoff/old-bundle/mmq \
+  --recipes /handoff/old-bundle/recipes \
+  --attestation /handoff/old-bundle \
+  --out /handoff/new-attested-catalogue
+```
+
+Indexed V1 and historical index-less V1 keep the same default launch recipes.
+Supplying `--mmq` preserves S5.5a metadata; `--recipes` preserves S5.5b and
+requires `--mmq`. Unattested CUBIN input preserves CUBIN-only admission.
+The SHA-256, size and bytes of each PTX/CUBIN image are unchanged; only the
+catalogue metadata and directory layout change. Keep the original artifacts
+and receipts as provenance. Conversion is neither signing nor a substitute
+for physical qualification; use only trusted source artifacts.
