@@ -1,14 +1,24 @@
-//! Cache identities for verified CUDA catalogue images.
+//! Cache identities for built-in and admitted external CUDA images.
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum CudaImageKey {
+    // IDs name immutable, compile-generated PTX in this binary.
+    Builtin(usize),
+    // Custom names never alias a verified artifact or built-in module.
+    Custom(String),
+    #[cfg(feature = "cuda-kernel-catalog")]
     Native(candle_kernel_catalog::ArtifactKey, Option<String>),
+    #[cfg(feature = "cuda-kernel-catalog")]
     Typed(candle_kernel_catalog::ArtifactKey, Option<String>),
 }
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub(super) enum CudaImageKeyRef<'a> {
+    Builtin(&'a usize),
+    Custom(&'a str),
+    #[cfg(feature = "cuda-kernel-catalog")]
     Native(&'a candle_kernel_catalog::ArtifactKey, Option<&'a str>),
+    #[cfg(feature = "cuda-kernel-catalog")]
     Typed(&'a candle_kernel_catalog::ArtifactKey, Option<&'a str>),
 }
 
@@ -19,7 +29,11 @@ pub(super) trait CacheKeyIdentity {
 impl CacheKeyIdentity for CudaImageKey {
     fn key_ref(&self) -> CudaImageKeyRef<'_> {
         match self {
+            Self::Builtin(i) => CudaImageKeyRef::Builtin(i),
+            Self::Custom(name) => CudaImageKeyRef::Custom(name),
+            #[cfg(feature = "cuda-kernel-catalog")]
             Self::Native(key, image) => CudaImageKeyRef::Native(key, image.as_deref()),
+            #[cfg(feature = "cuda-kernel-catalog")]
             Self::Typed(key, image) => CudaImageKeyRef::Typed(key, image.as_deref()),
         }
     }
@@ -53,13 +67,17 @@ impl<'a> std::borrow::Borrow<dyn CacheKeyIdentity + 'a> for CudaImageKey {
 impl CudaImageKeyRef<'_> {
     pub(super) fn owned(self) -> CudaImageKey {
         match self {
+            Self::Builtin(i) => CudaImageKey::Builtin(*i),
+            Self::Custom(name) => CudaImageKey::Custom(name.to_owned()),
+            #[cfg(feature = "cuda-kernel-catalog")]
             Self::Native(k, c) => CudaImageKey::Native(k.clone(), c.map(str::to_owned)),
+            #[cfg(feature = "cuda-kernel-catalog")]
             Self::Typed(k, c) => CudaImageKey::Typed(k.clone(), c.map(str::to_owned)),
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cuda-kernel-catalog"))]
 #[test]
 fn cuda_image_cache_keeps_format_domain_and_target_separate() {
     use candle_kernel_catalog::VerifiedArtifact;
@@ -76,6 +94,7 @@ fn cuda_image_cache_keeps_format_domain_and_target_separate() {
     };
     assert_eq!(
         std::collections::HashSet::from([
+            CudaImageKey::Builtin(0),
             CudaImageKey::Native(key(80), None),
             CudaImageKey::Native(key(80), Some("aa".into())),
             CudaImageKey::Native(key(80), Some("bb".into())),
@@ -83,7 +102,7 @@ fn cuda_image_cache_keeps_format_domain_and_target_separate() {
             CudaImageKey::Typed(key(80), Some("aa".into())),
         ])
         .len(),
-        5
+        6
     );
     let prototype = key(80);
     let lookup = CudaImageKeyRef::Typed(&prototype, Some("aa"));
@@ -91,4 +110,21 @@ fn cuda_image_cache_keeps_format_domain_and_target_separate() {
     assert_eq!(entries.get(&lookup as &dyn CacheKeyIdentity), Some(&7));
     let native = CudaImageKeyRef::Native(&prototype, Some("aa"));
     assert_eq!(entries.get(&native as &dyn CacheKeyIdentity), None);
+    let custom = CudaImageKeyRef::Custom("aa");
+    assert_eq!(entries.get(&custom as &dyn CacheKeyIdentity), None);
+}
+
+#[cfg(test)]
+#[test]
+fn custom_names_lookup_by_value_and_do_not_alias_builtin_indices() {
+    use std::collections::HashMap;
+    let lookup = CudaImageKeyRef::Custom("0");
+    let entries = HashMap::from([(lookup.owned(), 7), (CudaImageKey::Builtin(0), 9)]);
+    let owned_name = "0".to_owned();
+    let custom = CudaImageKeyRef::Custom(&owned_name);
+    let builtin = CudaImageKeyRef::Builtin(&0);
+    let absent = CudaImageKeyRef::Custom("1");
+    assert_eq!(entries.get(&custom as &dyn CacheKeyIdentity), Some(&7));
+    assert_eq!(entries.get(&builtin as &dyn CacheKeyIdentity), Some(&9));
+    assert_eq!(entries.get(&absent as &dyn CacheKeyIdentity), None);
 }

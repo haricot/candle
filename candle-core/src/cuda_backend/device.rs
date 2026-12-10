@@ -61,26 +61,17 @@ impl Drop for CudaGraphHtodCacheGuard {
     }
 }
 
-#[cfg(not(feature = "cuda-kernel-catalog"))]
-pub struct ModuleStore {
-    mdls: [Option<Arc<cudarc::driver::CudaModule>>; kernels::ALL_IDS.len()],
-}
-
 type DriverModule = Arc<cudarc::driver::CudaModule>;
 
-#[cfg(feature = "cuda-kernel-catalog")]
 #[path = "cuda_cache_key.rs"]
 mod cache_key;
-#[cfg(feature = "cuda-kernel-catalog")]
 use cache_key::{CacheKeyIdentity, CudaImageKey, CudaImageKeyRef};
 
-#[cfg(feature = "cuda-kernel-catalog")]
 struct LoadedCudaImage {
     module: DriverModule,
     functions: HashMap<String, CudaFunction>,
 }
 
-#[cfg(feature = "cuda-kernel-catalog")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CudaCacheStatus {
     Hit,
@@ -92,10 +83,6 @@ enum CudaCacheStatus {
 pub struct CudaDevice {
     id: DeviceId,
     context: Arc<cudarc::driver::CudaContext>,
-    #[cfg(not(feature = "cuda-kernel-catalog"))]
-    modules: Arc<RwLock<ModuleStore>>,
-    custom_modules: Arc<RwLock<HashMap<String, DriverModule>>>,
-    #[cfg(feature = "cuda-kernel-catalog")]
     images: Arc<RwLock<HashMap<CudaImageKey, LoadedCudaImage>>>,
     #[cfg(feature = "cuda-kernel-catalog")]
     cuda_catalogue: Arc<cuda_catalogue::ExternalModules>,
@@ -397,19 +384,13 @@ impl CudaDevice {
         module_name: &str,
         ptx: &str,
     ) -> Result<CudaFunc> {
-        let func = {
-            let ms = self.custom_modules.read().unwrap();
-            if let Some(module) = ms.get(module_name) {
-                module.load_function(fn_name).w()?
-            } else {
-                drop(ms);
-                let mut ms = self.custom_modules.write().unwrap();
-                let module = self.context.load_module(ptx.into()).w()?;
-                ms.insert(module_name.to_string(), module.clone());
-                module.load_function(fn_name).w()?
-            }
-        };
-        let function = CudaFunc::new(func, self.stream.clone());
+        let (function, _) = self.resolve_cuda_image(
+            CudaImageKeyRef::Custom(module_name),
+            fn_name,
+            #[cfg(feature = "cuda-kernel-telemetry")]
+            || (),
+            || self.load_cuda_image_entry(ptx.into(), fn_name),
+        )?;
         #[cfg(feature = "cuda-kernel-telemetry")]
         let function = function.with_evidence(candle_kernel_telemetry::handle(
             "candle.cuda.ptx",
@@ -421,8 +402,7 @@ impl CudaDevice {
         Ok(function)
     }
 
-    /// Driver admission for verified external images.
-    #[cfg(feature = "cuda-kernel-catalog")]
+    /// Common driver admission for built-in, custom and verified external images.
     fn load_cuda_image_entry(
         &self,
         image: cudarc::nvrtc::Ptx,
@@ -436,7 +416,6 @@ impl CudaDevice {
     /// The cache belongs to this CUDA context. Verified pairs keep
     /// separate identities; the immutable policy selects one image on
     /// admission. Failed admissions never cache a module.
-    #[cfg(feature = "cuda-kernel-catalog")]
     fn resolve_cuda_image(
         &self,
         key: CudaImageKeyRef<'_>,
@@ -588,25 +567,19 @@ impl CudaDevice {
         }
         #[cfg(not(feature = "cuda-kernel-catalog"))]
         {
-            let func = {
-                let ms = self.modules.read().unwrap();
-                if let Some(module) = ms.mdls[mdl.index()].as_ref() {
-                    module.load_function(fn_name).w()?
-                } else {
-                    drop(ms);
-                    let mut ms = self.modules.write().unwrap();
-                    let ptx = mdl.static_ptx().ok_or_else(|| {
-                        crate::Error::Msg(format!(
-                            "built-in PTX omitted for module {} / {fn_name}",
-                            mdl.index()
-                        ))
-                    })?;
-                    let module = self.context.load_module(ptx.into()).w()?;
-                    ms.mdls[mdl.index()] = Some(module.clone());
-                    module.load_function(fn_name).w()?
-                }
-            };
-            let f = CudaFunc::new(func, self.stream.clone());
+            let static_ptx = mdl.static_ptx().ok_or_else(|| {
+                crate::Error::Msg(format!(
+                    "built-in PTX omitted for module {} / {fn_name}",
+                    mdl.index()
+                ))
+            })?;
+            let (f, _) = self.resolve_cuda_image(
+                CudaImageKeyRef::Builtin(&mdl.index()),
+                fn_name,
+                #[cfg(feature = "cuda-kernel-telemetry")]
+                || (),
+                || self.load_cuda_image_entry(static_ptx.into(), fn_name),
+            )?;
             #[cfg(feature = "cuda-kernel-telemetry")]
             let f = f.with_evidence(candle_kernel_telemetry::handle(
                 "candle.cuda.builtin.ptx",
@@ -858,12 +831,6 @@ impl CudaDevice {
             stream,
             blas: Arc::new(blas),
             curand: Arc::new(Mutex::new(CudaRng(curand))),
-            #[cfg(not(feature = "cuda-kernel-catalog"))]
-            modules: Arc::new(RwLock::new(ModuleStore {
-                mdls: [const { None }; kernels::ALL_IDS.len()],
-            })),
-            custom_modules: Arc::new(RwLock::new(HashMap::new())),
-            #[cfg(feature = "cuda-kernel-catalog")]
             images: Arc::new(RwLock::new(HashMap::new())),
             #[cfg(feature = "cuda-kernel-catalog")]
             cuda_catalogue,
@@ -1304,7 +1271,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires a CUDA device"]
-    fn custom_ptx_keeps_module_when_entry_is_missing() -> Result<()> {
+    fn custom_ptx_admission_and_entry_cache() -> Result<()> {
         const PTX: &str = ".version 6.0\n.target sm_50\n.address_size 64\n\
             .visible .entry first() { ret; }\n\
             .visible .entry second() { ret; }\n";
@@ -1313,7 +1280,9 @@ mod tests {
         assert!(device
             .get_or_load_custom_func("missing", name, PTX)
             .is_err());
-        // The module is cached as soon as the driver loads the PTX.
+        assert!(device.images.read().unwrap().is_empty());
+        device.get_or_load_custom_func("first", name, PTX)?;
+        // Once bound, the original PTX continues to supply uncached entries.
         device.get_or_load_custom_func("second", name, "invalid PTX")?;
         assert!(device
             .get_or_load_custom_func("missing", name, PTX)
@@ -1321,6 +1290,11 @@ mod tests {
         device
             .clone()
             .get_or_load_custom_func("first", name, "invalid PTX")?;
+        let images = device.images.read().unwrap();
+        let image = images
+            .get(&CudaImageKeyRef::Custom(name) as &dyn CacheKeyIdentity)
+            .unwrap();
+        assert_eq!(image.functions.len(), 2);
         Ok(())
     }
 }

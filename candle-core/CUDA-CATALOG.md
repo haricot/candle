@@ -71,14 +71,15 @@ manifest. It loads the verified images without linking the static MoE archive.
 
 ### CUDA loading and caching
 
-Traditional CUDA caches built-in modules by index. Caller-supplied PTX uses
-a separate module cache keyed by name. A successful driver module load binds
-that name to its PTX for the device. Use a different name to load different code.
-
-The `cuda-kernel-catalog` feature caches verified PTX and CUBIN modules and
-their resolved entrypoints by artifact identity. The keys distinguish native
-and typed artifacts, their target and their image digests. Transformers and
-PyO3 forward the same feature.
+Traditional built-in PTX and admitted native/typed PTX or CUBIN use the same
+driver-loading and per-context module/entry cache. Its keys keep built-in,
+native and typed artifacts separate and include the verified target and
+representation digests when applicable. Caller-supplied PTX keeps its
+name-based API and a separate key namespace, but now shares the module and
+entry cache. The first successful load binds the name to the module for that
+device; use a different name for different PTX. The
+`cuda-kernel-catalog` feature also exposes the typed transport. Transformers
+and PyO3 forward the same feature.
 
 The Rust package `candle-kernel-catalog` contains the image registry and typed launch recipes
 shared by the build verifier and runtime. It does not contain a CUDA
