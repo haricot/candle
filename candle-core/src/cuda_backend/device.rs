@@ -61,6 +61,8 @@ pub struct CudaDevice {
     context: Arc<cudarc::driver::CudaContext>,
     modules: Arc<std::sync::RwLock<ModuleStore>>,
     custom_modules: Arc<std::sync::RwLock<HashMap<String, Arc<cudarc::driver::CudaModule>>>>,
+    #[cfg(feature = "cuda-kernel-catalog")]
+    catalog: Option<Arc<super::catalog::DeviceCatalog>>,
     stream: Arc<cudarc::driver::CudaStream>,
     pub(crate) blas: Arc<cudarc::cublas::CudaBlas>,
     curand: Arc<Mutex<CudaRng>>,
@@ -347,6 +349,23 @@ impl CudaDevice {
         }
         drop(ms);
         let mut ms = self.modules.write().unwrap();
+        #[cfg(feature = "cuda-kernel-catalog")]
+        if let Some(catalog) = &self.catalog {
+            // Another caller may have admitted this module while we waited.
+            if let Some(module) = &ms.mdls[mdl.index()] {
+                return Ok(CudaFunc {
+                    func: module.load_function(fn_name).w()?,
+                    stream: self.stream.clone(),
+                });
+            }
+            if let Some((module, func)) = catalog.load(&self.context, mdl, fn_name)? {
+                ms.mdls[mdl.index()] = Some(module);
+                return Ok(CudaFunc {
+                    func,
+                    stream: self.stream.clone(),
+                });
+            }
+        }
         let cuda_module = self.context.load_module(mdl.ptx().into()).w()?;
         ms.mdls[mdl.index()] = Some(cuda_module.clone());
         let func = cuda_module.load_function(fn_name).w()?;
@@ -372,6 +391,8 @@ impl CudaDevice {
         context: Arc<cudarc::driver::CudaContext>,
         stream: Arc<cudarc::driver::CudaStream>,
     ) -> Result<Self> {
+        #[cfg(feature = "cuda-kernel-catalog")]
+        let catalog = super::catalog::DeviceCatalog::open(&context)?.map(Arc::new);
         let blas = cudarc::cublas::CudaBlas::new(stream.clone()).w()?;
         let curand = cudarc::curand::CudaRng::new(299792458, stream.clone()).w()?;
         let module_store = ModuleStore {
@@ -385,6 +406,8 @@ impl CudaDevice {
             curand: Arc::new(Mutex::new(CudaRng(curand))),
             modules: Arc::new(std::sync::RwLock::new(module_store)),
             custom_modules: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            #[cfg(feature = "cuda-kernel-catalog")]
+            catalog,
             seed_value: Arc::new(RwLock::new(299792458)),
         })
     }

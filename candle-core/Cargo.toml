@@ -12,6 +12,7 @@ readme = "README.md"
 [dependencies]
 accelerate-src = { workspace = true, optional = true }
 byteorder = { workspace = true }
+candle-kernel-catalog = { workspace = true, optional = true }
 candle-kernels = { workspace = true, optional = true }
 candle-metal-kernels = { workspace = true, optional = true }
 objc2-metal = { workspace = true, optional = true }
@@ -39,6 +40,9 @@ parking_lot = "0.12.5"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokenizers = { workspace = true, features = ["fancy-regex"] }
 
+[build-dependencies]
+candle-kernel-catalog = { workspace = true, optional = true }
+
 [dev-dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
@@ -47,6 +51,7 @@ criterion = { workspace = true }
 [features]
 default = []
 cuda = ["cudarc", "dep:candle-kernels"]
+cuda-kernel-catalog = ["cuda", "dep:candle-kernel-catalog"]
 cutile = ["cuda", "dep:cutile"]
 cudnn = ["cuda", "cudarc/cudnn"]
 nccl = ["cuda", "cudarc/nccl"]

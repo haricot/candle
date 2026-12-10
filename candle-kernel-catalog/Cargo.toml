@@ -1,0 +1,12 @@
+[package]
+name = "candle-kernel-catalog"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Manifest and integrity checks for precompiled Candle CUDA kernels."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

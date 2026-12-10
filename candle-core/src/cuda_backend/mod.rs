@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod cudnn;
 #[cfg(feature = "cutile")]
 pub mod cutile;
+#[cfg(feature = "cuda-kernel-catalog")]
+mod catalog;
 mod device;
 mod error;
 mod utils;
