@@ -39,11 +39,28 @@ get_shard 1 9a0fd40702e3c1fb4295fccd5a518eb06c9290f0779c09f40283638b0c1fe791
 get_shard 2 519f47c2de4d8704324b409ef795aea61bd39eb9fd55664892cdc913d214b0bb
 shards=("$PIOUPIOU_GGUF"/pioupiou-jepa-1.8*.gguf)
 [[ ${#shards[@]} == 2 ]] || { echo "Utiliser un dossier réservé aux deux fragments officiels." >&2; exit 1; }
-src="$upstream/pioupiou-jepa"
-ref="$src/target/release"
-cargo build --manifest-path "$src/Cargo.toml" --target-dir "$src/target" --release --locked --lib --bin pioupiou-jepa
-"$ref/pioupiou-jepa" --verifier
-"$ref/pioupiou-jepa" "${2:-Écris un courriel à M. Martin pour décaler notre rendez-vous à jeudi.}"
-cd "$root"
-cargo build --target-dir "$root/target" --release --locked --lib
-"$root/scripts/run-parity.sh" "$root/target/release" "$ref" "$PIOUPIOU_GGUF/pioupiou-jepa-1.8.poids/poids/jepa.bin"
+
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target"}
+if [[ ! "$cache" -ef "$root/reference-cache" ]]; then
+    source "$root/scripts/stage-candle.sh"
+    dir=$(mktemp -d)
+    trap 'rm -rf -- "$dir"' EXIT
+    stage_candle "$dir" "$root" "$(dirname "$root")" "$cache"
+    root="$dir/test"
+fi
+
+runner=(cargo run --release --locked --message-format short --manifest-path "$root/scripts/Cargo.toml")
+if [[ ${3:-} == --chat ]]; then
+    "${runner[@]}" --bin chat
+    exit 0
+fi
+# Build the original CLI from its pinned source with the same dependencies as parity.
+runner+=(--features parity --bin pioupiou-jepa --)
+"${runner[@]}" --verifier
+reply=$("${runner[@]}" "${2:-Écris un courriel à M. Martin pour décaler notre rendez-vous à jeudi.}")
+printf '%s\n' "$reply"
+if [[ "$reply" == "(pas de réponse)" ]]; then
+    echo "La commande officielle n'a proposé aucun texte. Pour dialoguer, utilisez --chat."
+fi
+echo "Comparaison des 600 choix entre Candle et Pioupiou"
+"$root/scripts/run-parity.sh"

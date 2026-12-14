@@ -4,10 +4,11 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
 usage() {
-    echo 'Usage: ./candle-jepa/run.sh [--variants | --ijepa [image [sortie.safetensors]] | --full [demande]]'
+    echo 'Usage: ./candle-jepa/run.sh [--variants | --ijepa [image [sortie.safetensors]] | --chat | --full [demande]]'
     echo 'Sans argument, lance les tests, Pioupiou (19 Mo de poids) et les quatre exercices JEPA.'
     echo '--variants   Teste et entraîne les quatre variantes sur CPU, sans poids à télécharger.'
     echo '--ijepa      Encode une image avec le ViT-H/14 de Meta (2,52 Go de poids).'
+    echo '--chat       Ouvre Pioupiou en conversation locale (1,93 Go de poids, /quit pour quitter).'
     echo '--full       Lance le moteur Pioupiou officiel et les 600 comparaisons (1,93 Go de poids).'
 }
 run_variants() {
@@ -25,6 +26,11 @@ case ${1:-} in
     --ijepa)
         shift
         exec "$root/scripts/ijepa.sh" "$@"
+        ;;
+    --chat)
+        if (( $# != 1 )); then usage >&2; exit 2; fi
+        cd "$root"
+        exec ./scripts/reference.sh "$root/reference-cache" "" --chat
         ;;
     --full)
         if (( $# > 2 )); then usage >&2; exit 2; fi

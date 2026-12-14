@@ -1,5 +1,4 @@
-//! Optional numeric oracle. Link the unmodified upstream crate only in this test.
-//! Built by scripts/reference.sh, outside the Candle dependency graph.
+//! Numeric comparison using both path dependencies in the optional scripts workspace.
 use candle_jepa::{pioupiou::Pioupiou, Device};
 use pioupiou_jepa::{jeu, modele, redacteur};
 use std::collections::BTreeMap;

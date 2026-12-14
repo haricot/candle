@@ -17,6 +17,7 @@ Si le dépôt est déjà cloné sur cette branche, utiliser `git pull --ff-only`
 | `./candle-jepa/run.sh --variants` | 10 tests, puis entraînement de petits modèles I-JEPA, LeJEPA, Discrete-JEPA et Causal-JEPA sur données synthétiques | Aucun |
 | `./candle-jepa/run.sh` | 15 tests, classement Pioupiou 1.8 et les quatre exercices ci-dessus | 19 Mo |
 | `./candle-jepa/run.sh --ijepa` | Encodeur I-JEPA ViT-H/14 de Meta sur l’image fournie dans Candle, avec vérification numérique | 2,52 Go |
+| `./candle-jepa/run.sh --chat` | Conversation locale avec Pioupiou 1.8 et historique en mémoire | 1,93 Go |
 | `./candle-jepa/run.sh --full` | Assistant Pioupiou officiel et comparaison des 600 choix avec le composant Candle | 1,93 Go |
 
 Prévoir Rust stable, Cargo, Bash et les outils GNU sous Linux. Les scripts qui récupèrent des poids utilisent curl. La première compilation télécharge les dépendances Cargo. Aucun script Python n’est requis. Les essais sont détaillés dans [RESULTATS.md](RESULTATS.md) et les interfaces dans [JEPA.md](JEPA.md).
@@ -58,20 +59,46 @@ Le score est une similarité. La première phrase est celle que le modèle retie
 
 Avec les fichiers déjà téléchargés, remplacer `jepa.bin` dans la commande par le chemin du fichier extrait, du GGUF unique officiel ou du fragment `00002-of-00002`. Les deux tests d'intégration utilisent `JEPA_FILE` si la variable est définie. Les treize tests sans poids se lancent avec `cargo test --release --locked`.
 
-## Assistant complet et comparaison numérique
+## Discuter avec Pioupiou
 
-Lancer cette étape optionnelle pour tester l'application de Ricuicui et le portage l'un après l'autre. Prévoir Git, un éditeur de liens, environ 6 Go libres et plusieurs minutes de compilation. Le script télécharge le dépôt et les deux GGUF officiels de la version 1.8.0. Il vérifie la révision, les sources et les empreintes des fragments, compile l'assistant, le lance avec `--verifier`, lui demande un courriel et compile le test comparatif. Le moteur d'origine déploie les 57 fichiers et incorpore une partie des poids lors de sa compilation.
+Depuis la racine du dépôt, sur la branche `feature/jepa-standalone` déjà clonée, lancer
 
 ```bash
-./scripts/reference.sh
+git pull --ff-only
+./candle-jepa/run.sh --chat
 ```
 
-Le répertoire par défaut est `reference-cache`. Un autre répertoire dédié peut être donné en premier argument et un autre texte en deuxième argument. Une fois la compilation terminée, on peut réutiliser l'assistant directement.
+Le premier lancement récupère les sources et les deux fragments GGUF officiels de Ricuicui puis compile le programme Rust. Prévoir Git, un éditeur de liens, environ 6 Go libres et plusieurs minutes de compilation. Les options `--chat` et `--full` partagent les mêmes fichiers dans `candle-jepa/reference-cache/`. Si vous avez déjà lancé `--full`, conservez ce dossier. Le changement de compilation peut demander de reconstruire les binaires. Les fragments présents sont vérifiés et réutilisés.
+
+Le mode conversation utilise l’interface `Assistant::traiter` du moteur Pioupiou. Le modèle reste chargé entre les demandes. Saisissez une ligne à la fois, par exemple
+
+```text
+Bonjour
+Mon chien s'appelle Filou.
+Comment s'appelle mon chien ?
+/reset
+Écris un courriel à M. Martin pour décaler notre rendez-vous à jeudi.
+/quit
+```
+
+Le simple message « Bonjour » déclenche la présentation. Pioupiou peut garder un fait dans le fil sans répondre au message qui le fournit. Dans cet exemple, c’est la question suivante qui vérifie le rappel de « Filou ».
+
+L’adaptateur conserve les derniers échanges en mémoire dans la limite de 20 tours et 8 000 caractères. `/reset` vide le fil transmis au moteur. `/quit`, `exit` ou Ctrl+D ferment la session. Pioupiou peut proposer de préciser une demande ou ne fournir aucune réponse. Les actions de navigateur, la recherche web et les commandes système ne sont pas exécutées.
+
+## Comparaison numérique avec le programme officiel
+
+Depuis la racine du dépôt, cette commande vérifie la révision, les sources et les empreintes des fragments, lance le programme officiel avec `--verifier`, lui demande un courriel et compare le composant Candle au moteur de référence.
 
 ```bash
-export PIOUPIOU_GGUF="$PWD/reference-cache/weights"
-./reference-cache/refmodel/pioupiou-jepa/target/release/pioupiou-jepa \
-  "Écris un court message de remerciement."
+./candle-jepa/run.sh --full
+```
+
+On peut aussi transmettre une demande entre guillemets après `--full`. L’exécutable officiel appelle `Assistant::repondre` une seule fois. La mention `(pas de réponse)` signifie que cette méthode n’a renvoyé aucun texte. Le banc de 600 choix utilise ses propres entrées et continue indépendamment de ce message. Rechercher `top1_agreement=600/600` puis `PASS` dans le journal.
+
+Le projet Cargo séparé dans `scripts/` compile l’entrée officielle inchangée et résout les deux bibliothèques nécessaires au comparateur. Cela évite de relier manuellement des fichiers `.rlib` issus de compilations distinctes. Les autres commandes Candle restent utilisables sans le dépôt de Ricuicui. Depuis le répertoire `candle-jepa/`, un second cache peut être indiqué ainsi
+
+```bash
+./scripts/reference.sh /chemin/vers/cache "Écris un court message de remerciement."
 ```
 
 ## Essai facultatif avec un autre dépôt Candle local

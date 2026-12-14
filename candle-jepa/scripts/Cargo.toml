@@ -1,0 +1,28 @@
+[package]
+name = "candle-jepa-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Optional workspace. The regular crate never resolves the external model.
+[workspace]
+
+[dependencies]
+pioupiou-jepa = { path = "../reference-cache/refmodel/pioupiou-jepa", version = "=1.8.0" }
+candle-jepa = { path = "..", optional = true }
+
+[features]
+parity = ["dep:candle-jepa"]
+
+[[bin]]
+name = "pioupiou-jepa"
+path = "../reference-cache/refmodel/pioupiou-jepa/src/main.rs"
+
+[[bin]]
+name = "chat"
+path = "chat.rs"
+
+[[bin]]
+name = "parity"
+path = "parity.rs"
+required-features = ["parity"]

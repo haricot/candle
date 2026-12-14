@@ -10,21 +10,19 @@ export JEPA_FILE="$input"
 cache=$(realpath -m -- "${2:-$root/reference-cache}")
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
-mkdir "$dir/test"
-cp -r "$root"/{Cargo.toml,Cargo.lock,src,tests,examples} "$dir/test/"
-ln -s "$checkout" "$dir/candle"
+source "$root/scripts/stage-candle.sh"
+stage_candle "$dir" "$root" "$checkout" "$cache"
 cd "$dir/test"
-sed -i -e 's@path = "../candle-core"@path = "../candle/candle-core"@' -e 's@path = "../candle-nn"@path = "../candle/candle-nn"@' Cargo.toml
 export CARGO_TARGET_DIR="$root/target/compat"
 tree=$(cargo tree --depth 1 --prefix none)
 echo "$tree"
 grep -Eq '^candle-core v[^ ]+ \(' <<< "$tree" || { echo "La version locale ne satisfait pas Cargo.toml" >&2; exit 1; }
 grep -Eq '^candle-nn v[^ ]+ \(' <<< "$tree" || { echo "La version locale ne satisfait pas Cargo.toml" >&2; exit 1; }
 cargo test --release --locked -- --include-ignored
-ref="$cache/refmodel/pioupiou-jepa/target/release"
-if [[ -f "$ref/libpioupiou_jepa.rlib" ]]; then
-    cargo build --release --locked --lib
-    "$root/scripts/run-parity.sh" "$CARGO_TARGET_DIR/release" "$ref" "$cache/weights/pioupiou-jepa-1.8.poids/poids/jepa.bin"
+if [[ -f "$cache/refmodel/pioupiou-jepa/Cargo.toml" && -f "$cache/weights/pioupiou-jepa-1.8.poids/poids/jepa.bin" ]]; then
+    # Resolve any extra dependencies of the alternate checkout in the temporary lockfile.
+    cargo tree --manifest-path scripts/Cargo.toml --features parity --depth 1
+    ./scripts/run-parity.sh
 else
     echo "Les 600 comparaisons optionnelles nécessitent scripts/reference.sh"
 fi

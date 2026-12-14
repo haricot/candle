@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Internal helper. Arguments are the two Cargo release directories and the binary weights.
+# Keep both libraries in one Cargo graph, including toolchain, target and rustflags.
 set -euo pipefail
-src=$(cd "$(dirname "$0")" && pwd)
-ours=$1
-ref=$2
-rustc --edition 2021 -O "$src/parity.rs" \
-    --extern candle_jepa="$ours/libcandle_jepa.rlib" \
-    --extern pioupiou_jepa="$ref/libpioupiou_jepa.rlib" \
-    -L dependency="$ours/deps" -L dependency="$ref/deps" \
-    -o "$ours/parity"
-RAYON_NUM_THREADS=1 "$ours/parity" "$3"
+root=$(cd "$(dirname "$0")/.." && pwd)
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$root/target"}
+export PIOUPIOU_GGUF="$root/reference-cache/weights"
+unset PIOUPIOU_POIDS
+export RAYON_NUM_THREADS=1
+exec cargo run --release --locked --message-format short --manifest-path "$root/scripts/Cargo.toml" \
+    --features parity --bin parity -- "$PIOUPIOU_GGUF/pioupiou-jepa-1.8.poids/poids/jepa.bin"
