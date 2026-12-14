@@ -1,0 +1,5 @@
+seed=2026 split=test letters=120 fr=77 en=43
+top1_agreement=600/600 scores=3000 target_hits=495/600 reference_accuracy=0.825000
+max_abs online=2.3841858e-7 target=3.2782555e-7 prediction=1.5497208e-6 cosine=8.6426735e-7
+PASS
+median_us_per_prediction reference=17.21 candle=33.81 ratio=1.96

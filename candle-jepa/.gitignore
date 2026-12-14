@@ -1,0 +1,5 @@
+/target
+/jepa.bin
+/reference-cache/
+!/Cargo.lock
+/jepa.bin.part.*
