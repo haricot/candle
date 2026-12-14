@@ -1,15 +1,31 @@
 #!/usr/bin/env bash
-# Quick Candle smoke test, or a full comparison against Ricuicui's Rust engine.
+# Run the local Candle examples from any directory.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
 usage() {
-    echo 'Usage: ./candle-jepa/run.sh [--full [demande]]'
-    echo 'Sans argument, lance les tests et la démonstration Candle (19 Mo de poids).'
-    echo 'Avec --full, lance le moteur officiel et les 600 comparaisons (1,93 Go de poids).'
+    echo 'Usage: ./candle-jepa/run.sh [--variants | --ijepa [image [sortie.safetensors]] | --full [demande]]'
+    echo 'Sans argument, lance les tests, Pioupiou (19 Mo de poids) et les quatre exercices JEPA.'
+    echo '--variants   Teste et entraîne les quatre variantes sur CPU, sans poids à télécharger.'
+    echo '--ijepa      Encode une image avec le ViT-H/14 de Meta (2,52 Go de poids).'
+    echo '--full       Lance le moteur Pioupiou officiel et les 600 comparaisons (1,93 Go de poids).'
+}
+run_variants() {
+    RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}" cargo run --release --locked --example variants
 }
 case ${1:-} in
     --help|-h) usage; exit 0 ;;
+    --variants)
+        if (( $# != 1 )); then usage >&2; exit 2; fi
+        cd "$root"
+        cargo test --release --locked --test variants
+        run_variants
+        exit 0
+        ;;
+    --ijepa)
+        shift
+        exec "$root/scripts/ijepa.sh" "$@"
+        ;;
     --full)
         if (( $# > 2 )); then usage >&2; exit 2; fi
         cd "$root"
@@ -35,3 +51,4 @@ cargo run --release --locked -- "$JEPA_FILE" \
     "Seriez-vous disponible jeudi pour notre rendez-vous ?" \
     "Veuillez régler la facture de 127 euros." \
     "Il fait beau à Paris."
+run_variants

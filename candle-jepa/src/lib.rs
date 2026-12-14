@@ -1,7 +1,15 @@
 //! Tensor operations for joint embedding prediction. The Pioupiou format
 //! and its text representation live entirely in the adapter.
+pub mod causal;
+pub mod discrete;
+pub mod ijepa;
+pub mod lejepa;
+mod mask;
 pub mod pioupiou;
+mod transformer;
 pub use candle_core::Device;
+pub use mask::PatchMask;
+pub use transformer::TransformerConfig;
 
 use candle_core::{Result, Tensor};
 

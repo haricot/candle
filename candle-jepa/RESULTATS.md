@@ -1,15 +1,48 @@
 # Vérification du 14 décembre 2026
 
-Environnement d'essai Linux x86-64, CPU AMD EPYC 9V45 virtualisé, rustc 1.96.0, profil release. L'essai porte sur les poids publics de Pioupiou JEPA 1.8.0. Aucun accès à une GTX 1080 Max-Q ni exécution CUDA.
+Environnement d'essai Linux x86-64, CPU AMD EPYC 9V45 virtualisé, rustc 1.96.0, profil release. Aucun accès à une GTX 1080 Max-Q ni exécution CUDA.
 
-## Chargement
+## Version 0.2.0 · Quatre variantes JEPA
+
+Les **15 tests CPU** passent avec les crates de la branche et avec [Candle R1.27](https://github.com/haricot/candle/commit/94e214b15a0c157478132ce08cf28af428cadc8c) par substitution des deux dépendances locales. Ils couvrent dix tests des variantes et cinq contrôles de Pioupiou et du calcul des scores. La comparaison Pioupiou avec la référence Rust redonne 600 premiers choix identiques sur 600 et 495 réponses attendues sur 600 dans les deux configurations.
+
+### Entraînements synthétiques
+
+Depuis la racine, `./candle-jepa/run.sh --variants` exécute [les tests](tests/variants.rs) puis [les quatre exercices](examples/variants.rs). L’optimiseur est AdamW avec un taux de 0,005. Les poids sont initialisés dans un ordre stable, avec la graine 2026. La dernière colonne est mesurée après la dernière mise à jour, sur le lot d’entraînement.
+
+| Variante | Étapes | Perte initiale | Perte finale |
+|---|---:|---:|---:|
+| I-JEPA | 32 | 0,597327 | 0,299592 |
+| LeJEPA | 32 | 0,612926 | 0,092534 |
+| Discrete-JEPA | 32 | 5,372396 | 1,659361 |
+| Causal-JEPA | 512 | 3,449687 | 0,001700 |
+
+Les trois premiers exercices utilisent douze images à rayures de 8 × 8 pixels. I-JEPA et Discrete-JEPA prédisent les quatre blocs centraux sur une grille de 4 × 4 blocs. LeJEPA utilise deux vues, 32 directions fixes, 17 points de quadrature et λ = 0,1. Le gradient de SIGReg en F64 a aussi été vérifié par différences finies sur une intégrale scalaire indépendante. Pour Discrete-JEPA, les 36 jetons sémantiques mobilisent 9 des 16 prototypes du dictionnaire après entraînement.
+
+L’exercice Causal-JEPA utilise deux objets. À l’instant initial, seule leur identité est disponible. À l’instant suivant, un objet visible reçoit un signal et l’autre est masqué. Le modèle doit prédire la valeur transférée à cet objet au troisième instant. Onze valeurs sont utilisées pour l’entraînement. Sur six valeurs de développement, 128 étapes donnaient une erreur quadratique moyenne de 0,440240, supérieure à la référence zéro de 0,383333. Après 512 étapes, elle descend à 0,011285. Sur **dix autres valeurs** réservées au contrôle final, l’erreur est de **0,009843** contre **0,382500** pour la prédiction zéro. La mesure porte sur la coordonnée qui transporte le signal dans le futur de l’objet masqué.
+
+Ces exercices vérifient que l’optimisation fonctionne. Les pertes ont des définitions différentes et leurs valeurs ne permettent aucun classement des architectures. L’exercice d’interaction mesure une interpolation sur une règle synthétique. Il ne valide pas l’inférence causale sur vidéo.
+
+### Encodeur I-JEPA préentraîné
+
+La commande `./candle-jepa/run.sh --ijepa` a été exécutée avec les [poids ViT-H/14 de Meta](https://huggingface.co/facebook/ijepa_vith14_1k/tree/f157467ea509bc356ff9f61fd3c0d840eec5e04e) de 2 523 108 984 octets et [cat.jpg](../candle-examples/examples/wuerstchen/assets/cat.jpg). La sortie est de forme `[1, 256, 1280]`. La norme L2 de la moyenne des blocs vaut 14,740088.
+
+Un second calcul F32 avec NumPy et SciPy a repris les 32 couches à partir des mêmes poids et des mêmes pixels redimensionnés. Sur les 327 680 composantes, l’écart absolu moyen est de 1,98 × 10⁻⁶ et l’écart maximal de 4,22 × 10⁻⁴. La similarité cosinus minimale des 256 paires de vecteurs est de 0,9999999986. Cette comparaison isole le calcul de l’encodeur. Elle ne vérifie ni le redimensionnement contre une autre bibliothèque ni le prédicteur de régions.
+
+Pour les exécutions suivantes, le script sans image fournie contrôle 16 composantes réparties sur quatre blocs et la norme du vecteur moyen avec une tolérance absolue de 0,001. Les poids et le calcul indépendant complet restent hors du dépôt.
+
+## Version 0.1.0 · Pioupiou JEPA 1.8.0
+
+Les mesures suivantes décrivent la première version du portage. La version 0.2.0 conserve le même adaptateur textuel.
+
+### Chargement
 
 - [Référence Rust 8cd13098](https://github.com/ricuicui/pioupiou-jepa/tree/8cd13098dd3cda2d4c9576ac67f4ff29997bb8c8) compilée sans modification. Les deux fragments correspondent au manifeste SHA-256. L'extraction a produit 57 fichiers de poids. Le contrôle `--verifier` s'est terminé avec succès.
 - La commande officielle a produit un courriel adressé à Monsieur Martin demandant le report du rendez-vous à jeudi. Le programme Candle a été évalué séparément sur la prédiction de la phrase suivante.
 - Le fichier téléchargé par plage HTTP depuis Hugging Face est identique octet pour octet au fichier extrait des deux fragments GitHub. Les essais ont couvert le fichier extrait et le second fragment complet. Pour le monolithe, un fichier creux a reproduit l'index et la plage de poids réels. Les autres plages du monolithe n'ont pas été téléchargées.
 - Un index altéré, un octet du modèle modifié et le premier fragment seul ont été refusés.
 
-## Comparaison des prédictions
+### Comparaison des prédictions
 
 Le générateur officiel `jeu::generer` utilise sa configuration par défaut, graine 2026. La partie test regroupe 120 lettres synthétiques, 77 en français et 43 en anglais. La fonction officielle `redacteur::paires_masquees` masque les champs. Pour chacune des cinq positions, le modèle reçoit la demande et la dernière phrase de référence. Les cinq phrases de la lettre sont proposées comme suites. Les prédictions successives ne sont pas réinjectées dans le contexte.
 
@@ -28,7 +61,7 @@ Le taux de réussite de 82,5 % concerne cet exercice à cinq choix. Les 105 erre
 
 La seconde colonne de résultats utilise [haricot/candle 94e214b1](https://github.com/haricot/candle/commit/94e214b15a0c157478132ce08cf28af428cadc8c) par substitution locale de dépendance. Cargo a compilé la dépendance de construction `dkr-kernel-registry`. Aucune fonctionnalité CUDA ou catalogue de noyaux n'a été activée. La compilation des projets externes émet des avertissements. Le contrôle Clippy du paquet autonome passe avec `-D warnings`.
 
-## Temps par prédiction
+### Temps par prédiction
 
 Chaque valeur est la médiane des temps moyens de sept passages de 600 paires, après un passage de chauffe. L'ordre des deux implémentations alterne. Le test utilise `RAYON_NUM_THREADS=1`. Il mesure l'encodage des deux textes et le prédicteur. Il exclut le chargement, l'encodage des candidats, le classement et le reste de l'assistant.
 
@@ -39,7 +72,7 @@ Chaque valeur est la médiane des temps moyens de sept passages de 600 paires, a
 
 Les deux exécutions ont eu lieu à des moments différents sur une machine partagée. Les variations du moteur de référence lui-même interdisent d'attribuer l'écart entre lignes à R1.27. Dans chaque essai le code spécialisé reste plus rapide à l'unité.
 
-## Format des poids
+### Format des poids
 
 Les 57 entrées GGUF représentent au total 1 925 256 554 octets de données. Leur type I8 décrit les fichiers emballés. Ce total ne donne pas le nombre de paramètres appris. Dans `poids/jepa.bin` uniquement, l'en-tête PJEPA1 occupe 26 octets, puis viennent 4 751 680 valeurs F32, encodeur cible compris.
 

@@ -1,22 +1,39 @@
-# candle-jepa · Pioupiou 1.8 sur CPU
+# candle-jepa · Pioupiou et quatre variantes JEPA
 
-**Premier essai autonome** · Rust, Candle 0.11.1, calcul en F32. La crate autonome `candle-jepa` possède son propre espace de travail Cargo et utilise directement `../candle-core` sur la branche `feature/jepa-standalone`. Les autres crates et DKR restent inchangés.
+Cette crate Rust possède son propre espace de travail Cargo. Elle utilise `../candle-core` et `../candle-nn` sur la branche `feature/jepa-standalone`. Les autres crates et DKR restent inchangés. Les exemples utilisent le CPU en F32.
 
-Ce prototype classe des suites de phrases. Il encode la demande et la dernière phrase, en prédit la suite dans un espace de dimension 64 et compare cette prédiction aux représentations des phrases proposées. Le moteur officiel reste nécessaire pour faire fonctionner l'assistant complet. Le test de comparaison utilise le moteur uniquement comme référence.
-
-## Lancer depuis un nouveau clone
+## Démarrer depuis la racine du dépôt
 
 ```bash
 git clone --depth 1 --branch feature/jepa-standalone https://github.com/haricot/candle.git candle-jepa-dev
 cd candle-jepa-dev
-./candle-jepa/run.sh
+./candle-jepa/run.sh --variants
 ```
 
-Le script vérifie les poids, lance les cinq tests CPU et affiche le classement. Depuis ce même répertoire, `./candle-jepa/run.sh --full` lance l'assistant de référence et les 600 comparaisons. Pour actualiser un clone propre de la branche, utiliser `git pull --ff-only`.
+Si le dépôt est déjà cloné sur cette branche, utiliser `git pull --ff-only` à sa racine. Il suffit ensuite de relancer le script.
 
-## Détail de l'essai rapide
+| Commande depuis la racine | Ce qui est exécuté | Poids téléchargés au premier essai |
+|---|---|---|
+| `./candle-jepa/run.sh --variants` | 10 tests, puis entraînement de petits modèles I-JEPA, LeJEPA, Discrete-JEPA et Causal-JEPA sur données synthétiques | Aucun |
+| `./candle-jepa/run.sh` | 15 tests, classement Pioupiou 1.8 et les quatre exercices ci-dessus | 19 Mo |
+| `./candle-jepa/run.sh --ijepa` | Encodeur I-JEPA ViT-H/14 de Meta sur l’image fournie dans Candle, avec vérification numérique | 2,52 Go |
+| `./candle-jepa/run.sh --full` | Assistant Pioupiou officiel et comparaison des 600 choix avec le composant Candle | 1,93 Go |
 
-Sous Linux, utiliser Rust stable, Cargo, Bash, curl et les outils GNU usuels. Version testée de rustc, 1.96.0. Les commandes suivantes partent du répertoire `candle-jepa/` qui contient ce fichier. Aucun script Python n'est nécessaire.
+Prévoir Rust stable, Cargo, Bash et les outils GNU sous Linux. Les scripts qui récupèrent des poids utilisent curl. La première compilation télécharge les dépendances Cargo. Aucun script Python n’est requis. Les essais sont détaillés dans [RESULTATS.md](RESULTATS.md) et les interfaces dans [JEPA.md](JEPA.md).
+
+## Encoder sa propre image
+
+```bash
+./candle-jepa/run.sh --ijepa photo.jpg vecteurs.safetensors
+```
+
+L’entrée peut être un JPEG ou un PNG. La sortie facultative contient `patches` de forme `[1,256,1280]` et leur moyenne `pooled` de forme `[1,1280]`. Choisir un nouveau nom de fichier. Le script contrôle le SHA-256 des [poids de Meta](https://huggingface.co/facebook/ijepa_vith14_1k) sous [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). On peut réutiliser un téléchargement existant avec `IJEPA_WEIGHTS=/chemin/model.safetensors`. Prévoir plus de 5 Go de RAM pour le chargement F32. Cette commande extrait des représentations avec l’encodeur préentraîné. Le prédicteur de régions est entraîné séparément dans l’exercice miniature.
+
+## Classer des suites de phrases avec Pioupiou
+
+Candle encode la demande et la dernière phrase, prédit la suite dans un espace de dimension 64 et compare cette prédiction aux représentations des phrases proposées. Le moteur officiel reste nécessaire pour faire fonctionner l’assistant complet.
+
+Les commandes suivantes partent du répertoire `candle-jepa/` qui contient ce fichier. Version testée de rustc, 1.96.0.
 
 ```bash
 ./scripts/get-core.sh
@@ -39,7 +56,7 @@ Le script extrait par requête HTTP Range les 19 006 746 octets de `poids/jepa.b
 
 Le score est une similarité. La première phrase est celle que le modèle retient parmi les trois possibilités fournies. Pour commencer sans phrase précédente, passer la demande deux fois, comme dans le rédacteur de référence.
 
-Avec les fichiers déjà téléchargés, remplacer `jepa.bin` dans la commande par le chemin du fichier extrait, du GGUF unique officiel ou du fragment `00002-of-00002`. Les deux tests d'intégration utilisent `JEPA_FILE` si la variable est définie. Les trois tests sans poids se lancent avec `cargo test --release --locked`.
+Avec les fichiers déjà téléchargés, remplacer `jepa.bin` dans la commande par le chemin du fichier extrait, du GGUF unique officiel ou du fragment `00002-of-00002`. Les deux tests d'intégration utilisent `JEPA_FILE` si la variable est définie. Les treize tests sans poids se lancent avec `cargo test --release --locked`.
 
 ## Assistant complet et comparaison numérique
 
@@ -59,23 +76,21 @@ export PIOUPIOU_GGUF="$PWD/reference-cache/weights"
 
 ## Essai facultatif avec un autre dépôt Candle local
 
-Après l'essai rapide, exécuter la commande suivante en renseignant le chemin du dépôt Candle 0.11.1. Si la référence est déjà compilée, la comparaison des 600 choix suit les cinq tests. Si un autre cache a été utilisé pour la référence, le donner en deuxième argument.
+Après l'essai rapide, exécuter la commande suivante en renseignant le chemin du dépôt Candle 0.11.1. Si la référence est déjà compilée, la comparaison des 600 choix suit les quinze tests. Si un autre cache a été utilisé pour la référence, le donner en deuxième argument.
 
 ```bash
 ./scripts/check-candle.sh /chemin/vers/candle
 ```
 
-Le script redirige la dépendance `candle-core` dans une copie temporaire de la crate, contrôle que Cargo utilise le dépôt indiqué et conserve les artefacts compilés sous `target/compat`. Les deux dépôts et leurs fichiers Cargo.lock restent intacts. Le contrôle utilise le CPU, sans activer CUDA.
+Le script redirige les dépendances `candle-core` et `candle-nn` dans une copie temporaire de la crate, contrôle que Cargo utilise le dépôt indiqué et conserve les artefacts compilés sous `target/compat`. Les deux dépôts et leurs fichiers Cargo.lock restent intacts. Le contrôle utilise le CPU, sans activer CUDA.
 
-## Contenu et limites
+## Contenu et limites du portage Pioupiou
 
 - `src/lib.rs` compare une prédiction à une matrice de candidats avec des opérations Candle.
 - `src/pioupiou.rs` traite le format PJEPA1 de la version 1.8.0. La segmentation et le hachage sont en Rust. Candle réalise la sélection de lignes, la réduction, les projections, les activations et le calcul des scores. Le prédicteur accepte aussi deux matrices de représentations de taille `[B,64]`.
 - La disposition des deux GGUF est épinglée à cette publication. Le chargeur contrôle l'empreinte de l'index puis celle du composant lu. Il ne valide pas les 56 autres fichiers. Un conteneur réécrit peut être refusé même si les poids sont identiques. Dans ce cas, passer le fichier extrait.
 - `scripts/parity.rs` compare séparément les deux encodeurs, la prédiction, les scores et les choix. Le critère de réussite exige des résultats finis, des écarts absolus au plus égaux à 0,0001 et tous les choix identiques à la référence.
-- Le paquet exclut les poids, les sources de Ricuicui et les binaires. Le projet se limite à l'inférence du composant textuel. Le routage, la traduction, les spécialistes, la génération complète et l'entraînement des variantes restent hors de ce premier portage.
-
-Voir [RESULTATS.md](RESULTATS.md) pour les mesures et [JEPA.md](JEPA.md) pour les projets existants et l'ordre d'intégration proposé.
+- Le paquet exclut les poids, les sources de Ricuicui et les binaires. Le projet se limite à l'inférence du composant textuel. Le routage, la traduction, les spécialistes, la génération complète et l’entraînement de Pioupiou restent dans le périmètre du moteur d’origine.
 
 ## Provenance
 

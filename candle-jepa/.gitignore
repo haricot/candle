@@ -3,3 +3,4 @@
 /reference-cache/
 !/Cargo.lock
 /jepa.bin.part.*
+/ijepa-vith14.safetensors*

@@ -1,6 +1,6 @@
 [package]
 name = "candle-jepa"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 
@@ -10,3 +10,13 @@ publish = false
 candle-core = { path = "../candle-core", version = "=0.11.1", default-features = false }
 anyhow = "1"
 sha2 = "0.10"
+candle-nn = { path = "../candle-nn", version = "=0.11.1", default-features = false }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg"] }
+
+[[example]]
+name = "ijepa"
+required-features = ["image"]
+
+[dev-dependencies]
+rand = "0.9"
+rand_distr = "0.5"
