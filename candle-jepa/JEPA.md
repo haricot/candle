@@ -27,6 +27,32 @@ Le chargeur `VisionEncoder::from_hf` lit les tenseurs de l’encodeur au format 
 
 `SigReg::loss` accepte aussi des représentations externes `[vues, échantillons, dimensions]` et des directions `[dimensions, projections]`. La statistique compare la fonction caractéristique empirique projetée à celle de la loi normale centrée réduite. La quadrature par défaut utilise 17 points sur [0, 3] et la symétrie de l’intégrande. `forward` renouvelle les directions gaussiennes. Seul l’exercice reproductible fixe les directions entre les étapes.
 
+## SADL
+
+[Implémentation Candle](src/sadl.rs) · [Code PyTorch de référence](https://github.com/zju3dv/SADL/blob/45dc31a0c7019231932fe28dce28d49037a8cdda/src/model/collapse_study/regularizers.py#L768-L790) · [Article](https://arxiv.org/abs/2611.21596) · [Licence MIT des auteurs](SADL-LICENSE)
+
+La fonctionnalité Cargo `sadl` ajoute la pénalité *Supply And Demand Loss* à LeJEPA. La méthode `LeJepa::representations` calcule, en un passage par vue, H avant le projecteur et Z après le projecteur. Les deux tenseurs suivent l’ordre `[vues, échantillons, dimensions]`. Le nombre de dimensions peut différer. Les observations des différentes vues sont regroupées pour les covariances.
+
+```rust
+use candle_jepa::{lejepa::{LeJepa, SigReg}, sadl::Sadl};
+use candle_core::{Result, Tensor};
+
+fn objectif(model: &LeJepa, views: &[Tensor]) -> Result<Tensor> {
+    let step = model.forward_sadl(views, SigReg::default(), 0.1, Sadl::default())?;
+    Ok(step.total)
+}
+```
+
+Le calcul suit le mode `reference_excitation_free_energy` de `CanonicalCapacityMatching`. La perte totale vaut `(1 − λ) × invariance + λ × SIGReg(Z) + poids × pénalité`. Le poids par défaut vaut 0,01.
+
+1. La demande combine la diminution relative de SIGReg par rapport à une sortie nulle, `q_reg = clamp(1 − D(Z)/D(0), 0, 1)`, et l’excitation de Z, `q_exc`. Le même tirage de directions sert aux deux évaluations de SIGReg.
+2. La capacité est le minimum de l’excitation de H (`k_exc`) et de la transmission entre H et Z (`k_tr`, issue des corrélations canoniques régularisées). L’excitation mesure la dispersion centrée par rapport à l’énergie non centrée. Le rapport signal sur bruit vaut 9 et la régularisation relative des covariances vaut 0,001.
+3. Comme dans le code des auteurs, la demande vaut `sqrt(q_reg) × sqrt(q_exc)`. Le terme ε = 10⁻⁶ intervient dans les logarithmes après cette combinaison. La pénalité vaut `max(0, log(demande + ε) − log(capacité + ε))²`. Quand Z est nul, la demande et la pénalité sont nulles.
+
+Le gradient de cette pénalité passe par H uniquement. L’invariance et SIGReg continuent d’entraîner le projecteur et l’encodeur. Les entrées CPU peuvent être F32 ou F64. Les covariances et les log-déterminants par factorisation de Cholesky sont calculés en F64. La rétropropagation du log-déterminant est limitée au premier ordre.
+
+Pour contrôler les directions, utiliser `Sadl::loss` comme dans [l’exemple MNIST](examples/sadl.rs). Pour un autre régularisateur de sortie, `sadl::supply` accepte H, Z et les deux scalaires non pondérés D(Z) et D(0). Le résultat expose la pénalité, la demande et les deux composantes de la capacité. `sadl::effective_rank` calcule l’exponentielle de l’entropie des valeurs propres normalisées de la covariance centrée. Par convention, le rang vaut zéro si toutes les observations sont identiques.
+
 ## Discrete-JEPA
 
 [Implémentation](src/discrete.rs) · [Baek et coll., section 4, équations 8 à 11](https://arxiv.org/html/2506.14373v2)

@@ -115,19 +115,33 @@ impl LeJepa {
             last: linear(d, projection, vb.pp("last"))?,
         })
     }
-    pub fn project(&self, views: &[Tensor]) -> Result<Tensor> {
+    /// Pool a single image batch and project the same readout.
+    pub fn encode_view(&self, view: &Tensor) -> Result<(Tensor, Tensor)> {
+        let h = self.encoder.forward(view)?.mean(1)?;
+        let z = self.last.forward(&self.first.forward(&h)?.gelu_erf()?)?;
+        Ok((h, z))
+    }
+
+    fn encode_views(&self, views: &[Tensor]) -> Result<Vec<(Tensor, Tensor)>> {
         if views.len() < 2 {
             candle_core::bail!("at least two augmented views required")
         }
-        let mut out = Vec::with_capacity(views.len());
-        for v in views {
-            let pooled = self.encoder.forward(v)?.mean(1)?;
-            out.push(
-                self.last
-                    .forward(&self.first.forward(&pooled)?.gelu_erf()?)?,
-            );
-        }
-        Tensor::stack(&out, 0)
+        views.iter().map(|view| self.encode_view(view)).collect()
+    }
+
+    /// Returns H before projection and Z after projection, both [views, samples, features].
+    pub fn representations(&self, views: &[Tensor]) -> Result<(Tensor, Tensor)> {
+        let (h, z): (Vec<_>, Vec<_>) = self.encode_views(views)?.into_iter().unzip();
+        Ok((Tensor::stack(&h, 0)?, Tensor::stack(&z, 0)?))
+    }
+
+    pub fn project(&self, views: &[Tensor]) -> Result<Tensor> {
+        let z: Vec<_> = self
+            .encode_views(views)?
+            .into_iter()
+            .map(|(_, z)| z)
+            .collect();
+        Tensor::stack(&z, 0)
     }
     pub fn forward(&self, views: &[Tensor], reg: SigReg, lambda: f64) -> Result<Loss> {
         let z = self.project(views)?;

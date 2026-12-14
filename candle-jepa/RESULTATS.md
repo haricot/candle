@@ -2,6 +2,33 @@
 
 Environnement d'essai Linux x86-64, CPU AMD EPYC 9V45 virtualisé, rustc 1.96.0, profil release. Aucun accès à une GTX 1080 Max-Q ni exécution CUDA.
 
+## J5 · LeJEPA avec et sans SADL
+
+Depuis la racine du dépôt, `./candle-jepa/run.sh --sadl` exécute les [six tests](tests/sadl.rs) et la [comparaison sur MNIST](examples/sadl.rs). L’option `--tests-only` à la suite de `--sadl` permet de sauter le téléchargement et les entraînements.
+
+| Moyenne sur 10 graines | LeJEPA | LeJEPA + SADL |
+|---|---:|---:|
+| Rang effectif de H, encodeur de largeur 16 | 2,80 | 2,95 |
+| Rang effectif de Z, projection de largeur 8 | 2,26 | 2,37 |
+| Chiffres correctement classés par 1-NN sur H | 35,47 % | 35,21 % |
+
+Le rang effectif de H augmente pour les dix graines. La pénalité s’active sur 488 des 640 étapes avec SADL. La précision s’améliore pour deux graines et baisse pour huit, avec un écart moyen de −0,26 point. Dans cet essai court, la variance se répartit donc sur davantage de directions sans gain moyen de classification. Deux exécutions CPU successives ont donné les mêmes résultats affichés pour chaque graine.
+
+### Protocole
+
+- Graines 0 à 9. Dans chaque paire, les poids initiaux, l’ordre des images, les translations et les directions de SIGReg sont identiques. Seule la seconde exécution ajoute la pénalité SADL de poids 0,01.
+- Les 2 048 premières images du jeu d’entraînement de MNIST sont présentées une fois, par lots de 32, sans utiliser leurs étiquettes. La seconde vue est translatée de −2 à +2 pixels par axe avec remplissage à zéro.
+- ViT à une couche et quatre têtes, blocs de 7 × 7 pixels, largeur 16 et couche interne de largeur 32. AdamW au taux de 0,005 pendant 64 étapes. SIGReg avec λ = 0,1, 17 points de quadrature et 32 directions renouvelées à chaque étape.
+- Après entraînement, les rangs sont mesurés sur les 1 000 premières images du jeu de test. Chaque chiffre de test reçoit l’étiquette de son plus proche voisin parmi les 2 048 exemples d’entraînement, en distance euclidienne sur H avec l’encodeur figé.
+
+Cette expérience évalue la pénalité dans le petit modèle LeJEPA de Candle. Elle ne mesure ni les performances en robotique ni celles des modèles de monde LeWM et INTACT.
+
+### Vérifications numériques
+
+Deux cas issus du [code PyTorch des auteurs](https://github.com/zju3dv/SADL/tree/45dc31a0c7019231932fe28dce28d49037a8cdda) couvrent respectivement une excitation et une transmission insuffisantes. Les tests comparent les valeurs à 2 × 10⁻⁵ près et les gradients à 3 × 10⁻⁵ près, en erreur absolue. Un second contrôle compare les 40 dérivées par rapport à H aux différences finies en F64 à 10⁻⁶ près. Les valeurs de référence sont incluses dans les tests Rust.
+
+Les 21 tests CPU passent avec toutes les fonctionnalités activées et les poids Pioupiou présents. Les pertes des quatre exercices ci-dessous restent identiques à la précision affichée et la comparaison Pioupiou donne encore 600 premiers choix identiques sur 600.
+
 ## Version 0.2.0 · Quatre variantes JEPA
 
 Les **15 tests CPU** passent avec les crates de la branche et avec [Candle R1.27](https://github.com/haricot/candle/commit/94e214b15a0c157478132ce08cf28af428cadc8c) par substitution des deux dépendances locales. Ils couvrent dix tests des variantes et cinq contrôles de Pioupiou et du calcul des scores. La comparaison Pioupiou avec la référence Rust redonne 600 premiers choix identiques sur 600 et 495 réponses attendues sur 600 dans les deux configurations.

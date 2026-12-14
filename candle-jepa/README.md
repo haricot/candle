@@ -1,6 +1,6 @@
-# candle-jepa · Pioupiou et quatre variantes JEPA
+# candle-jepa · Pioupiou, quatre variantes JEPA et SADL
 
-Cette crate Rust possède son propre espace de travail Cargo. Elle utilise `../candle-core` et `../candle-nn` sur la branche `feature/jepa-standalone`. Les autres crates et DKR restent inchangés. Les exemples utilisent le CPU en F32.
+Cette crate Rust possède son propre espace de travail Cargo. Elle utilise `../candle-core` et `../candle-nn` sur la branche `feature/jepa-standalone`. Les autres crates et DKR restent inchangés. Les exemples utilisent le CPU en F32, avec des calculs de covariance en F64 pour SADL.
 
 ## Démarrer depuis la racine du dépôt
 
@@ -12,15 +12,27 @@ cd candle-jepa-dev
 
 Si le dépôt est déjà cloné sur cette branche, utiliser `git pull --ff-only` à sa racine. Il suffit ensuite de relancer le script.
 
-| Commande depuis la racine | Ce qui est exécuté | Poids téléchargés au premier essai |
+| Commande depuis la racine | Ce qui est exécuté | Données ou poids téléchargés au premier essai |
 |---|---|---|
 | `./candle-jepa/run.sh --variants` | 10 tests, puis entraînement de petits modèles I-JEPA, LeJEPA, Discrete-JEPA et Causal-JEPA sur données synthétiques | Aucun |
+| `./candle-jepa/run.sh --sadl --tests-only` | 6 tests de SADL, dont les valeurs et gradients de référence | Aucun |
+| `./candle-jepa/run.sh --sadl` | Les 6 tests puis LeJEPA avec et sans SADL sur 10 graines identiques | MNIST, 11,6 Mo |
 | `./candle-jepa/run.sh` | 15 tests, classement Pioupiou 1.8 et les quatre exercices ci-dessus | 19 Mo |
 | `./candle-jepa/run.sh --ijepa` | Encodeur I-JEPA ViT-H/14 de Meta sur l’image fournie dans Candle, avec vérification numérique | 2,52 Go |
 | `./candle-jepa/run.sh --chat` | Conversation locale avec Pioupiou 1.8 et historique en mémoire | 1,93 Go |
 | `./candle-jepa/run.sh --full` | Assistant Pioupiou officiel et comparaison des 600 choix avec le composant Candle | 1,93 Go |
 
 Prévoir Rust stable, Cargo, Bash et les outils GNU sous Linux. Les scripts qui récupèrent des poids utilisent curl. La première compilation télécharge les dépendances Cargo. Aucun script Python n’est requis. Les essais sont détaillés dans [RESULTATS.md](RESULTATS.md) et les interfaces dans [JEPA.md](JEPA.md).
+
+## Comparer LeJEPA avec et sans SADL
+
+```bash
+./candle-jepa/run.sh --sadl
+```
+
+Le script active la fonctionnalité Cargo `sadl` pour cette commande. Il télécharge les quatre archives de MNIST avec curl, vérifie leur SHA-256 et les conserve dans `candle-jepa/target/mnist/`. La décompression temporaire nécessite gzip. Les poids de Pioupiou et de Meta ne sont pas utilisés.
+
+Dans chaque paire de colonnes, la première valeur correspond à LeJEPA seul et la seconde à LeJEPA avec SADL. H est la sortie de l’encodeur et Z celle du projecteur. Le rang effectif indique comment la variance se répartit entre les directions. Le score 1-NN mesure la proportion de chiffres de test dont le voisin le plus proche dans H porte la bonne étiquette. Voir le [protocole et les résultats](RESULTATS.md) et [l’interface Rust](JEPA.md#sadl).
 
 ## Encoder sa propre image
 

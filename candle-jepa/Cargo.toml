@@ -6,16 +6,24 @@ publish = false
 
 [workspace]
 
+[features]
+sadl = ["dep:nalgebra"]
+
 [dependencies]
 candle-core = { path = "../candle-core", version = "=0.11.1", default-features = false }
 anyhow = "1"
 sha2 = "0.10"
 candle-nn = { path = "../candle-nn", version = "=0.11.1", default-features = false }
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg"] }
+nalgebra = { version = "0.34", optional = true, default-features = false, features = ["std"] }
 
 [[example]]
 name = "ijepa"
 required-features = ["image"]
+
+[[example]]
+name = "sadl"
+required-features = ["sadl"]
 
 [dev-dependencies]
 rand = "0.9"

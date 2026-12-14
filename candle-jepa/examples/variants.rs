@@ -8,9 +8,10 @@ use candle_jepa::{
     lejepa::{LeJepa, SigReg},
     PatchMask, TransformerConfig,
 };
-use candle_nn::{AdamW, Optimizer, VarBuilder, VarMap};
+use candle_nn::{Optimizer, VarBuilder, VarMap};
 use rand::{rngs::StdRng, SeedableRng};
-use rand_distr::{Distribution, StandardNormal};
+mod common;
+use common::{gaussian, optimizer};
 
 const NET: TransformerConfig = TransformerConfig {
     width: 12,
@@ -26,47 +27,6 @@ const IMAGE: VisionConfig = VisionConfig {
 };
 const CPU: Device = Device::Cpu;
 const STEPS: usize = 32;
-
-fn gaussian(rng: &mut StdRng, n: usize, scale: f32) -> Vec<f32> {
-    (0..n)
-        .map(|_| {
-            let x: f32 = StandardNormal.sample(rng);
-            x * scale
-        })
-        .collect()
-}
-
-// The Candle CPU RNG is not seedable. Set the example's weights in stable order.
-fn optimizer(vm: &VarMap) -> Result<AdamW> {
-    let mut rng = StdRng::seed_from_u64(2026);
-    let mut vars = vm
-        .data()
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>();
-    vars.sort_by(|x, y| x.0.cmp(&y.0));
-    for (name, v) in vars {
-        let n = v.elem_count();
-        let data = if name.ends_with("bias") {
-            vec![0.; n]
-        } else if name.ends_with("weight") && v.rank() == 1 {
-            vec![1.; n]
-        } else {
-            let scale = if name.ends_with("weight") {
-                (v.dims()[1..].iter().product::<usize>() as f32)
-                    .sqrt()
-                    .recip()
-            } else {
-                0.12
-            };
-            gaussian(&mut rng, n, scale)
-        };
-        v.set(&Tensor::from_vec(data, v.shape(), &CPU)?)?;
-    }
-    Ok(AdamW::new_lr(vm.all_vars(), 0.005)?)
-}
 
 fn report(label: &str, start: f32, end: f32) -> Result<()> {
     println!("{label:<16} {start:.6} -> {end:.6}");
@@ -99,7 +59,7 @@ fn vision() -> Result<()> {
     let x = Tensor::from_vec(data, (12, 1, 8, 8), &CPU)?;
     let mask = PatchMask::rectangles(12, 4, &[(1, 1, 2, 2)])?;
     let mut ij = IJepa::new(IMAGE, NET, &CPU)?;
-    let mut opt = optimizer(&ij.params)?;
+    let mut opt = optimizer(&ij.params, 2026)?;
     ij.update_target(0.)?;
     let start = ij.forward(&x, &mask)?.loss.to_scalar()?;
     for _ in 0..STEPS {
@@ -110,7 +70,7 @@ fn vision() -> Result<()> {
 
     let vm = VarMap::new();
     let le = LeJepa::new(IMAGE, 8, VarBuilder::from_varmap(&vm, DType::F32, &CPU))?;
-    let mut opt = optimizer(&vm)?;
+    let mut opt = optimizer(&vm, 2026)?;
     let views = [x.clone(), x.affine(0.85, 0.07)?];
     let reg = SigReg {
         knots: 17,
@@ -127,7 +87,7 @@ fn vision() -> Result<()> {
 
     let prototypes = Tensor::from_vec(gaussian(&mut rng, 16 * 12, 1.), (16, 12), &CPU)?;
     let mut disc = DiscreteJepa::new(IMAGE, NET, 3, Codebook::new(&prototypes)?)?;
-    let mut opt = optimizer(&disc.params)?;
+    let mut opt = optimizer(&disc.params, 2026)?;
     disc.sync_target()?;
     let weights = [1., 1., 1., 0.25];
     let start = disc.forward(&x, &mask)?.total(weights)?.to_scalar()?;
@@ -175,7 +135,7 @@ fn interaction() -> Result<()> {
         mlp: 16,
     };
     let model = CausalJepa::new(2, 1, net, VarBuilder::from_varmap(&vm, DType::F32, &CPU))?;
-    let mut opt = optimizer(&vm)?;
+    let mut opt = optimizer(&vm, 2026)?;
     let (past, future) = exchange(&[-1., -0.8, -0.6, -0.4, -0.2, 0., 0.2, 0.4, 0.6, 0.8, 1.])?;
     let start = model.loss(&past, &future, &[1])?.total.to_scalar()?;
     for _ in 0..512 {

@@ -6,6 +6,8 @@ pub mod ijepa;
 pub mod lejepa;
 mod mask;
 pub mod pioupiou;
+#[cfg(feature = "sadl")]
+pub mod sadl;
 mod transformer;
 pub use candle_core::Device;
 pub use mask::PatchMask;
