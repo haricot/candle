@@ -99,7 +99,7 @@ impl VisionEncoder {
         Self::new(cfg, vb)
     }
 
-    fn build(cfg: VisionConfig, semantic: usize, vb: VarBuilder<'_>) -> Result<Self> {
+    pub(crate) fn build(cfg: VisionConfig, semantic: usize, vb: VarBuilder<'_>) -> Result<Self> {
         let grid = cfg.grid()?;
         let (p, d) = (cfg.patch_size, cfg.transformer.width);
         let patch = vb.pp("embeddings.patch_embeddings.projection");

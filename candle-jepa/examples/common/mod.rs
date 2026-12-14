@@ -26,6 +26,10 @@ pub fn optimizer(vm: &VarMap, seed: u64) -> Result<AdamW> {
         .collect::<Vec<_>>();
     vars.sort_by(|x, y| x.0.cmp(&y.0));
     for (name, v) in vars {
+        // Keep BatchNorm's zero mean and unit variance.
+        if name.ends_with("running_mean") || name.ends_with("running_var") {
+            continue;
+        }
         let n = v.elem_count();
         let data = if name.ends_with("bias") {
             vec![0.; n]

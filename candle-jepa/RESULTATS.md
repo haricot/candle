@@ -1,6 +1,44 @@
 # Vérification du 14 décembre 2026
 
-Environnement d'essai Linux x86-64, CPU AMD EPYC 9V45 virtualisé, rustc 1.96.0, profil release. Aucun accès à une GTX 1080 Max-Q ni exécution CUDA.
+Environnement d'essai Linux x86-64, CPU AMD EPYC virtualisé, rustc 1.96.0, profil release. Les essais initiaux utilisaient un 9V45 et la comparaison LeWM un 9V74. Aucun accès à une GTX 1080 Max-Q ni exécution CUDA.
+
+## J6 · Prédiction conditionnée par les actions avec LeWM
+
+Commande depuis la racine du dépôt, `./candle-jepa/run.sh --lewm`. Le script enchaîne les [tests du prédicteur](tests/lewm.rs) et [l’expérience PushT](examples/lewm.rs). Avec `--lewm --tests-only`, seuls les cinq tests sont exécutés.
+
+| Moyenne sur trois graines | LeWM | LeWM + SADL |
+|---|---:|---:|
+| Erreur relative à 0,3 s avec les actions enregistrées | 0,990 | 1,024 |
+| Erreur relative à 0,3 s avec les actions permutées | 1,040 | 1,066 |
+| Erreur relative à 0,9 s avec les actions enregistrées | 0,813 | 0,841 |
+| Erreur relative à 0,9 s avec les actions permutées | 0,956 | 0,958 |
+| Séquence retrouvée parmi quatre à 0,9 s, hasard 25 % | 38,8 % | 34,5 % |
+| Rang effectif de H sur 16 dimensions | 1,84 | 2,52 |
+
+À 0,9 s, les deux modèles font mieux avec les commandes enregistrées qu’avec les commandes permutées, pour chacune des trois graines. Avec SADL, l’erreur moyenne est inférieure de 15,9 % à celle de la copie du dernier état. À 0,3 s, elle dépasse celle de la copie de 2,4 %.
+
+SADL s’active sur 1 499 des 1 500 étapes et augmente le rang effectif de H dans les trois paires. Le choix de la bonne séquence recule de 4,3 points en moyenne, avec un recul sur les trois graines. Les espaces latents diffèrent selon le modèle. Le classement parmi quatre offre une mesure complémentaire indépendante de leur échelle. Ces observations suffisent pour maintenir SADL en option. [Résultats par graine](mesures/lewm-pusht.txt).
+
+### Protocole
+
+- [LeRobot PushT](https://huggingface.co/datasets/lerobot/pusht/tree/7628202a2180972f291ba1bc6723834921e72c19), vidéo de simulation à 10 Hz. Le programme contrôle l’ordre des 25 650 images et les limites des 206 épisodes. Les épisodes 0 à 179 servent à l’entraînement. Les 26 derniers fournissent 202 séquences de test sans recouvrement. La moyenne et l’écart type des commandes sont estimés sur les épisodes d’entraînement uniquement.
+- Les données utilisées sont les images RVB et les commandes du poussoir. La position fournie par le simulateur, les récompenses et les indicateurs de succès sont exclus. FFmpeg 7.1.6 réduit les images de 96 × 96 à 16 × 16. Chaque séquence couvre 16 images consécutives. L’entraînement utilise les images d’indices relatifs 0, 3, 6, 9, 12 et 15. Chaque transition regroupe trois commandes à deux coordonnées.
+- Le petit ViT à une couche produit un jeton CLS de dimension 16. Le prédicteur à deux couches et quatre têtes utilise un historique de trois états. Les deux projecteurs ont une largeur interne de 64. L’entraînement emploie AdamW sur 500 lots de 24 séquences, avec une montée du taux sur cinq étapes jusqu’à 0,002 puis une décroissance en cosinus. SIGReg utilise 17 points et 32 projections par étape. Les coefficients sont 0,015 pour SIGReg et 0,01 pour SADL quand il est activé.
+- Chaque paire partage l’initialisation, les lots et les projections de SIGReg. Les graines sont 3072, 3073 et 3074. Un premier essai de 300 étapes à taux constant sur le même découpage a précédé le choix du calendrier final. Les résultats restent exploratoires.
+
+### Évaluation en boucle ouverte
+
+Le modèle observe les images 0, 3 et 6, puis prédit les états 9, 12 et 15. Les neuf commandes futures sont donc connues, les trois images futures restent cachées. On répète cette prédiction en remplaçant seulement les commandes futures par celles d’autres séquences, avec trois décalages circulaires de 50, 101 et 151 séquences. Le programme encode ensuite les images cibles séparément, avec les statistiques de normalisation figées.
+
+Pour chaque modèle et chaque horizon, le dénominateur est l’erreur quadratique moyenne de la copie du dernier état observé vers la cible. Une erreur relative plus petite que 1 bat donc la copie. Le témoin est la moyenne des erreurs relatives des trois séquences de commandes permutées. Pour le choix parmi quatre, la proposition dont l’état final prédit est le plus proche de l’état final réel dans l’espace Z gagne. Les ex æquo partagent le point.
+
+Il s’agit d’une comparaison hors ligne. Les trajectoires alternatives ne sont pas exécutées dans le simulateur. La mesure porte sur des représentations apprises. La distance en centimètres, la réussite de la tâche et le transfert sur un robot restent à évaluer. Les dimensions, la durée et les données de cet essai CPU diffèrent de l’entraînement des auteurs.
+
+### Vérifications
+
+Le [test de parité du prédicteur](tests/lewm.rs) utilise les sorties et les gradients calculés avec le [code PyTorch des auteurs](https://github.com/zju3dv/SADL/tree/45dc31a0c7019231932fe28dce28d49037a8cdda/src/model) sur cinq transitions, avec trois fenêtres de longueur trois. Les tolérances absolues valent 2 × 10⁻⁷ sur les sorties, 2 × 10⁻⁸ sur les gradients des états et 2 × 10⁻⁹ sur ceux des actions. Les tests vérifient aussi le masque causal, les transitions glissantes, la réinjection des prédictions et la rétropropagation jusqu’à l’encodeur visuel.
+
+Les 28 tests CPU passent avec toutes les fonctionnalités et les cibles Cargo activées, dont deux tests de l’exemple PushT. Les quatre exercices synthétiques conservent leurs résultats et Pioupiou ses 600 premiers choix identiques à la référence.
 
 ## J5 · LeJEPA avec et sans SADL
 

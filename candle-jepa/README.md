@@ -1,4 +1,4 @@
-# candle-jepa · Pioupiou, quatre variantes JEPA et SADL
+# candle-jepa · Pioupiou, variantes JEPA, LeWM et SADL
 
 Cette crate Rust possède son propre espace de travail Cargo. Elle utilise `../candle-core` et `../candle-nn` sur la branche `feature/jepa-standalone`. Les autres crates et DKR restent inchangés. Les exemples utilisent le CPU en F32, avec des calculs de covariance en F64 pour SADL.
 
@@ -17,12 +17,31 @@ Si le dépôt est déjà cloné sur cette branche, utiliser `git pull --ff-only`
 | `./candle-jepa/run.sh --variants` | 10 tests, puis entraînement de petits modèles I-JEPA, LeJEPA, Discrete-JEPA et Causal-JEPA sur données synthétiques | Aucun |
 | `./candle-jepa/run.sh --sadl --tests-only` | 6 tests de SADL, dont les valeurs et gradients de référence | Aucun |
 | `./candle-jepa/run.sh --sadl` | Les 6 tests puis LeJEPA avec et sans SADL sur 10 graines identiques | MNIST, 11,6 Mo |
+| `./candle-jepa/run.sh --lewm --tests-only` | 5 tests du prédicteur temporel, sans FFmpeg | Aucun |
+| `./candle-jepa/run.sh --lewm` | Les 5 tests puis LeWM avec et sans SADL sur 3 graines identiques | PushT, 7,6 Mo |
 | `./candle-jepa/run.sh` | 15 tests, classement Pioupiou 1.8 et les quatre exercices ci-dessus | 19 Mo |
 | `./candle-jepa/run.sh --ijepa` | Encodeur I-JEPA ViT-H/14 de Meta sur l’image fournie dans Candle, avec vérification numérique | 2,52 Go |
 | `./candle-jepa/run.sh --chat` | Conversation locale avec Pioupiou 1.8 et historique en mémoire | 1,93 Go |
 | `./candle-jepa/run.sh --full` | Assistant Pioupiou officiel et comparaison des 600 choix avec le composant Candle | 1,93 Go |
 
 Prévoir Rust stable, Cargo, Bash et les outils GNU sous Linux. Les scripts qui récupèrent des poids utilisent curl. La première compilation télécharge les dépendances Cargo. Aucun script Python n’est requis. Les essais sont détaillés dans [RESULTATS.md](RESULTATS.md) et les interfaces dans [JEPA.md](JEPA.md).
+
+## Prédire les conséquences des actions avec LeWM
+
+```bash
+./candle-jepa/run.sh --lewm
+```
+
+Le script récupère les actions et la vidéo du jeu de données [LeRobot PushT](https://huggingface.co/datasets/lerobot/pusht/tree/7628202a2180972f291ba1bc6723834921e72c19). Dans ce simulateur, un poussoir déplace une pièce en T. Il faut curl et FFmpeg avec décodeur AV1. Les deux fichiers sont vérifiés par SHA-256 puis conservés dans `candle-jepa/target/pusht/`. Les images décodées sont temporaires. Aucun poids préentraîné ni environnement Python ne sont nécessaires.
+
+Après trois images observées, LeWM prédit les trois états suivants à partir des commandes. Il réutilise ses propres prédictions pendant 0,9 seconde simulée. La commande entraîne six petits modèles sur CPU. Les colonnes se lisent ainsi.
+
+- **0,3 s et 0,9 s** donnent l’erreur de prédiction dans l’espace latent divisée par celle obtenue en recopiant le dernier état. Une valeur inférieure à 1 bat cette référence.
+- **Témoin** donne la même mesure quand seules les commandes futures sont remplacées par celles d’autres séquences. Une erreur plus basse avec les vraies commandes indique qu’elles aident la prédiction.
+- **Choix** donne la fréquence à laquelle le modèle retrouve la séquence enregistrée parmi quatre propositions en comparant leurs états finaux prédits à l’objectif. Le hasard donne 25 %.
+- **Rang H** décrit la diversité des représentations de l’encodeur. **SADL actif** compte les étapes où la demande dépasse la capacité.
+
+Voir le [protocole et les résultats](RESULTATS.md) et [l’interface Rust](JEPA.md#lewm). Cette expérience évalue des prédictions sur des trajectoires enregistrées. Elle ne pilote pas le simulateur.
 
 ## Comparer LeJEPA avec et sans SADL
 

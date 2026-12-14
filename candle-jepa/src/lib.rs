@@ -4,6 +4,8 @@ pub mod causal;
 pub mod discrete;
 pub mod ijepa;
 pub mod lejepa;
+#[cfg(feature = "sadl")]
+pub mod lewm;
 mod mask;
 pub mod pioupiou;
 #[cfg(feature = "sadl")]

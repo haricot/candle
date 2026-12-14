@@ -4,10 +4,11 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd)
 usage() {
-    echo 'Usage: ./candle-jepa/run.sh [--variants | --sadl [--tests-only] | --ijepa [image [sortie.safetensors]] | --chat | --full [demande]]'
+    echo 'Usage: ./candle-jepa/run.sh [--variants | --sadl [--tests-only] | --lewm [--tests-only] | --ijepa [image [sortie.safetensors]] | --chat | --full [demande]]'
     echo 'Sans argument, lance les tests, Pioupiou (19 Mo de poids) et les quatre exercices JEPA.'
     echo '--variants   Teste et entraîne les quatre variantes sur CPU, sans poids à télécharger.'
     echo '--sadl       Compare LeJEPA avec et sans SADL sur MNIST (11,6 Mo). --tests-only évite MNIST.'
+    echo '--lewm       Compare LeWM avec et sans SADL sur PushT (7,6 Mo, FFmpeg). --tests-only évite PushT.'
     echo '--ijepa      Encode une image avec le ViT-H/14 de Meta (2,52 Go de poids).'
     echo '--chat       Ouvre Pioupiou en conversation locale (1,93 Go de poids, /quit pour quitter).'
     echo '--full       Lance le moteur Pioupiou officiel et les 600 comparaisons (1,93 Go de poids).'
@@ -17,12 +18,13 @@ run_variants() {
 }
 case ${1:-} in
     --help|-h) usage; exit 0 ;;
-    --sadl)
+    --sadl|--lewm)
         if (( $# > 2 )) || [[ $# == 2 && $2 != --tests-only ]]; then usage >&2; exit 2; fi
         cd "$root"
         export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-2}"
-        cargo test --release --locked --features sadl --test sadl
-        if (( $# == 1 )); then exec ./scripts/sadl.sh; fi
+        name=${1#--}
+        cargo test --release --locked --features sadl --test "$name"
+        if (( $# == 1 )); then exec "./scripts/$name.sh"; fi
         exit 0
         ;;
     --variants)

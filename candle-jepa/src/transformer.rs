@@ -47,23 +47,23 @@ fn norm(layer: &LayerNorm, x: &Tensor) -> Result<Tensor> {
 }
 
 impl Block {
-    fn new(cfg: TransformerConfig, vb: VarBuilder<'_>) -> Result<Self> {
+    fn new(cfg: TransformerConfig, eps: f64, vb: VarBuilder<'_>) -> Result<Self> {
         let d = cfg.width;
         let attn = vb.pp("attention.attention");
         Ok(Self {
-            first: layer_norm(d, 1e-6, vb.pp("layernorm_before"))?,
+            first: layer_norm(d, eps, vb.pp("layernorm_before"))?,
             q: linear(d, d, attn.pp("query"))?,
             k: linear(d, d, attn.pp("key"))?,
             v: linear(d, d, attn.pp("value"))?,
             out: linear(d, d, vb.pp("attention.output.dense"))?,
-            second: layer_norm(d, 1e-6, vb.pp("layernorm_after"))?,
+            second: layer_norm(d, eps, vb.pp("layernorm_after"))?,
             up: linear(d, cfg.mlp, vb.pp("intermediate.dense"))?,
             down: linear(cfg.mlp, d, vb.pp("output.dense"))?,
             heads: cfg.heads,
         })
     }
 
-    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+    fn forward(&self, x: &Tensor, mask: Option<&Tensor>) -> Result<Tensor> {
         let (b, n, d) = x.dims3()?;
         let h = self.heads;
         let size = d / h;
@@ -77,6 +77,10 @@ impl Block {
         };
         let (q, k, v) = (split(&self.q)?, split(&self.k)?, split(&self.v)?);
         let logits = (q.matmul(&k.t()?)? / (size as f64).sqrt())?;
+        let logits = match mask {
+            Some(bias) => logits.broadcast_add(bias)?,
+            None => logits,
+        };
         let ctx = ops::softmax(&logits, D::Minus1)?
             .matmul(&v)?
             .transpose(1, 2)?
@@ -95,19 +99,27 @@ pub(crate) struct Transformer {
 
 impl Transformer {
     pub(crate) fn new(cfg: TransformerConfig, vb: VarBuilder<'_>) -> Result<Self> {
+        Self::with_eps(cfg, 1e-6, vb)
+    }
+
+    pub(crate) fn with_eps(cfg: TransformerConfig, eps: f64, vb: VarBuilder<'_>) -> Result<Self> {
         cfg.validate()?;
         let blocks = (0..cfg.depth)
-            .map(|i| Block::new(cfg, vb.pp("encoder.layer").pp(i)))
+            .map(|i| Block::new(cfg, eps, vb.pp("encoder.layer").pp(i)))
             .collect::<Result<_>>()?;
         Ok(Self {
             blocks,
-            last: layer_norm(cfg.width, 1e-6, vb.pp("layernorm"))?,
+            last: layer_norm(cfg.width, eps, vb.pp("layernorm"))?,
         })
     }
     pub(crate) fn forward(&self, input: &Tensor) -> Result<Tensor> {
+        self.forward_masked(input, None)
+    }
+
+    pub(crate) fn forward_masked(&self, input: &Tensor, mask: Option<&Tensor>) -> Result<Tensor> {
         let mut x = input.clone();
         for block in &self.blocks {
-            x = block.forward(&x)?;
+            x = block.forward(&x, mask)?;
         }
         norm(&self.last, &x)
     }

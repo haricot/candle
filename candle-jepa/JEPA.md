@@ -1,4 +1,4 @@
-# Quatre variantes JEPA avec Candle
+# Variantes JEPA et modèle de monde LeWM avec Candle
 
 Le point d’entrée exécutable est [examples/variants.rs](examples/variants.rs). Depuis la racine du dépôt, `./candle-jepa/run.sh --variants` vérifie les gradients et lance quatre entraînements courts sur CPU. Les modèles sont initialisés localement et vivent en mémoire pendant cet exercice. Les [résultats](RESULTATS.md) distinguent ces essais de l’inférence avec les poids publics de Meta et de Pioupiou.
 
@@ -52,6 +52,38 @@ Le calcul suit le mode `reference_excitation_free_energy` de `CanonicalCapacityM
 Le gradient de cette pénalité passe par H uniquement. L’invariance et SIGReg continuent d’entraîner le projecteur et l’encodeur. Les entrées CPU peuvent être F32 ou F64. Les covariances et les log-déterminants par factorisation de Cholesky sont calculés en F64. La rétropropagation du log-déterminant est limitée au premier ordre.
 
 Pour contrôler les directions, utiliser `Sadl::loss` comme dans [l’exemple MNIST](examples/sadl.rs). Pour un autre régularisateur de sortie, `sadl::supply` accepte H, Z et les deux scalaires non pondérés D(Z) et D(0). Le résultat expose la pénalité, la demande et les deux composantes de la capacité. `sadl::effective_rank` calcule l’exponentielle de l’entropie des valeurs propres normalisées de la covariance centrée. Par convention, le rang vaut zéro si toutes les observations sont identiques.
+
+## LeWM
+
+[Module Rust](src/lewm.rs) · [Prédicteur de référence](https://github.com/zju3dv/SADL/blob/45dc31a0c7019231932fe28dce28d49037a8cdda/src/model/shared_model.py) · [Entraînement](https://github.com/zju3dv/SADL/blob/45dc31a0c7019231932fe28dce28d49037a8cdda/src/engine.py) · [LeWorldModel](https://github.com/lucas-maes/le-wm) · Licences MIT [LeWM](LEWM-LICENSE) et [SADL](SADL-LICENSE)
+
+Le module `lewm` est disponible avec la fonctionnalité Cargo `sadl`. La fonctionnalité `pusht` ajoute le lecteur Parquet pour [l’exemple vidéo](examples/lewm.rs). L’API accepte des tenseurs CPU F32, avec le lot en première dimension.
+
+| Méthode | Entrées | Sortie |
+|---|---|---|
+| `encode` | Images `[B, T, C, H, W]` | Jeton CLS de l’encodeur puis projection Z, de formes `[B, T, Dh]` et `[B, T, D]` |
+| `predict` | États Z et actions de même longueur T | T prédictions à un pas à partir des historiques fournis |
+| `rollout` | K états observés et `K − 1 + F` actions | F états prédits en boucle ouverte, sans réintroduire d’observation future |
+| `loss` | T images, `T − 1` actions, objectif, directions SIGReg | Perte totale, erreur de prédiction, SIGReg et diagnostic SADL facultatif |
+
+Une action `[B, 1, A]` au temps t décrit le passage de t à t+1. Elle peut regrouper plusieurs commandes consécutives du simulateur. Chaque paire état-action reçoit la même position temporelle et deux identifiants de modalité distincts. L’attention du transformeur partagé autorise les deux jetons de l’instant courant et tous ceux du passé dans la fenêtre. La sortie du jeton d’état sert à prédire Z au pas suivant. Au-delà de la taille de l’historique, la fenêtre glisse et les positions repartent de zéro.
+
+Le modèle utilise l’objectif LeWM du dépôt SADL. La perte est `MSE(prédiction, Z suivant) + 0,015 × SIGReg(Z) + 0,01 × SADL(H, Z)`. Les deux arguments de la MSE sont différentiables. SIGReg calcule ses statistiques sur le lot à chaque instant. Seule la branche SADL détache Z. Pour la comparaison, `Objective { sadl: None, ..Objective::default() }` conserve la MSE et SIGReg.
+
+Pendant `loss`, les deux projecteurs normalisent par lot comme dans le code des auteurs. Les statistiques agrègent plusieurs instants pendant l’entraînement. Les trois méthodes d’inférence utilisent des statistiques figées. Lors de l’évaluation, les images cibles sont encodées séparément après les simulations.
+
+```rust
+use candle_core::{Result, Tensor};
+use candle_jepa::lewm::LeWM;
+
+fn prevoir(modele: &LeWM, images: &Tensor, actions: &Tensor) -> Result<Tensor> {
+    // Pour 3 images observées et 5 blocs de commandes, on prédit 3 états.
+    let (_, z) = modele.encode(images)?;
+    modele.rollout(&z, actions)
+}
+```
+
+Le modèle est entraîné à partir de zéro avec le ViT local. Il ne charge pas les checkpoints PyTorch des auteurs. Il produit des représentations latentes et ne comporte ni décodeur vidéo ni acteur INTACT.
 
 ## Discrete-JEPA
 

@@ -1,0 +1,12 @@
+PushT · 180 épisodes d'entraînement · 26 épisodes de test · 202 séquences distinctes
+Erreur relative à la copie du dernier état (1,00). Plus bas = mieux.
+Témoin = actions permutées. Choix = séquence retrouvée parmi quatre à 0,9 s (hasard 25 %).
+ Graine | Modèle       | 0,3 s  témoin | 0,9 s  témoin |  Choix  | Rang H | SADL actif
+   3072 | LeWM         | 0.908   0.972 | 0.707   0.881 |  42.1 % |  2.10 | 0/500
+   3072 | LeWM + SADL  | 0.966   1.006 | 0.789   0.936 |  33.7 % |  2.62 | 500/500
+   3073 | LeWM         | 0.995   1.019 | 0.895   0.935 |  35.6 % |  1.40 | 0/500
+   3073 | LeWM + SADL  | 1.015   1.024 | 0.850   0.913 |  33.7 % |  1.96 | 500/500
+   3074 | LeWM         | 1.066   1.130 | 0.838   1.051 |  38.6 % |  2.01 | 0/500
+   3074 | LeWM + SADL  | 1.092   1.168 | 0.885   1.024 |  36.1 % |  2.97 | 499/500
+Moyenne | LeWM         | 0.990   1.040 | 0.813   0.956 |  38.8 % |  1.84 | 0/1500
+Moyenne | LeWM + SADL  | 1.024   1.066 | 0.841   0.958 |  34.5 % |  2.52 | 1499/1500
